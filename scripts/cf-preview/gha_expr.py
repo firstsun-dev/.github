@@ -1,21 +1,15 @@
-"""A deliberately small evaluator for the GitHub Actions expression subset used by this repository's workflows.
+"""Minimal evaluator for the GitHub Actions expression subset used by this repository's workflows.
 
-Why: the workflow policy checks (check-workflows.py) must judge what an `if:`, `runs-on:` or `env:` value DOES in a concrete situation
-(a fork pull request, a Preview target, a failed CI gate) instead of whether some substring appears in it. Substring checks pass on
-equivalent rewrites only by luck and keep passing when a comment or an inverted operator contains the expected text.
-
-Scope (and its limits, stated so nobody mistakes this for GitHub's engine):
-  * literals: 'strings' (with '' escapes), numbers, true / false / null
-  * context access: a.b.c, a['b'], a.b-c (hyphenated names such as needs.app-smoke.result)
-  * operators: ( ) ! == != < <= > >= && ||  with GitHub's loose equality (case-insensitive strings, numeric coercion) and
-    JavaScript-like && / || that return an operand
-  * functions: fromJSON, toJSON, format, contains, startsWith, endsWith, join, success, failure, cancelled, always
-  * object filters (a.*.b), hashFiles and anything else raise Unsupported. A check that meets Unsupported must FAIL, never pass.
-Status functions read ctx['_status'] ('success' | 'failure' | 'cancelled' | 'skipped' or a set/frozenset of active statuses);
+Scope (fail-closed — anything outside this subset raises Unsupported):
+  * literals: 'strings' (with '' escapes), integers, true / false / null
+  * context access: a.b.c, a['b'], a.b-c
+  * operators: ( ) ! == != && ||  (case-insensitive string equality, None == '', JS-like && / ||)
+  * functions: fromJSON, toJSON, format, success, failure, cancelled, always
+Status functions read ctx['_status'] ('success' | 'failure' | 'cancelled' | 'skipped' or a set of active statuses);
 an `if:` without any status function gets GitHub's implicit `success() &&`.
 """
+import functools
 import json
-import math
 import re
 
 
@@ -30,8 +24,8 @@ class ExprError(Exception):
 _TOKEN = re.compile(r"""
     (?P<ws>\s+)
   | (?P<str>'(?:[^']|'')*')
-  | (?P<num>-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|0x[0-9a-fA-F]+)
-  | (?P<op>==|!=|<=|>=|&&|\|\||[!<>()\[\],.*])
+  | (?P<num>-?\d+(?![.\deExX]))
+  | (?P<op>==|!=|&&|\|\||[!()\[\],.])
   | (?P<ident>[A-Za-z_][A-Za-z0-9_-]*)
 """, re.X)
 
@@ -50,7 +44,7 @@ def _tokens(src):
         if kind == "str":
             out.append(("lit", text[1:-1].replace("''", "'")))
         elif kind == "num":
-            out.append(("lit", int(text, 16) if text.startswith("0x") else float(text)))
+            out.append(("lit", int(text)))
         elif kind == "ident" and text in ("true", "false", "null"):
             out.append(("lit", {"true": True, "false": False, "null": None}[text]))
         else:
@@ -58,7 +52,6 @@ def _tokens(src):
     return out
 
 
-# ---- AST: tuples ('lit', v) | ('ctx', name) | ('prop', obj, name) | ('idx', obj, expr) | ('call', fname, [args]) | ('not', e) | ('bin', op, a, b)
 class _Parser:
     def __init__(self, toks):
         self.t, self.i = toks, 0
@@ -88,15 +81,15 @@ class _Parser:
         return e
 
     def and_(self):
-        e = self.cmp()
+        e = self.eq()
         while self.peek("&&"):
             self.i += 1
-            e = ("bin", "&&", e, self.cmp())
+            e = ("bin", "&&", e, self.eq())
         return e
 
-    def cmp(self):
+    def eq(self):
         e = self.unary()
-        while self.peek("==", "!=", "<", "<=", ">", ">="):
+        while self.peek("==", "!="):
             op = self.t[self.i][1]
             self.i += 1
             e = ("bin", op, e, self.unary())
@@ -131,7 +124,7 @@ class _Parser:
                         self.i += 1
                         args.append(self.or_())
                 self.take(")")
-                return ("call", val.lower(), args)
+                return ("call", val.lower(), tuple(args))
             return ("ctx", val)
         raise Unsupported(f"unexpected token {val!r}")
 
@@ -139,8 +132,6 @@ class _Parser:
         while True:
             if self.peek("."):
                 self.i += 1
-                if self.peek("*"):
-                    raise Unsupported("object filters (.*) are not supported")
                 kind, val = self.t[self.i] if self.i < len(self.t) else (None, None)
                 if kind != "ident":
                     raise Unsupported("expected a property name after '.'")
@@ -148,8 +139,6 @@ class _Parser:
                 e = ("prop", e, val)
             elif self.peek("["):
                 self.i += 1
-                if self.peek("*"):
-                    raise Unsupported("object filters ([*]) are not supported")
                 idx = self.or_()
                 self.take("]")
                 e = ("idx", e, idx)
@@ -157,70 +146,23 @@ class _Parser:
                 return e
 
 
+@functools.lru_cache(maxsize=None)
 def parse(src):
     return _Parser(_tokens(src)).parse()
 
 
-# ---- semantics ------------------------------------------------------------------------------------------------------------------
 def truthy(v):
-    if v is None or v is False or v == "":
-        return False
-    if isinstance(v, (int, float)) and not isinstance(v, bool):
-        return not (v == 0 or math.isnan(v))
-    return True
-
-
-def _num(v):
-    if v is None:
-        return 0.0
-    if isinstance(v, bool):
-        return 1.0 if v else 0.0
-    if isinstance(v, (int, float)):
-        return float(v)
-    if isinstance(v, str):
-        s = v.strip()
-        if s == "":
-            return 0.0
-        try:
-            return float(int(s, 16)) if s.lower().startswith("0x") else float(s)
-        except ValueError:
-            return math.nan
-    return math.nan
-
-
-def _kind(v):
-    if v is None:
-        return "null"
-    if isinstance(v, bool):
-        return "bool"
-    if isinstance(v, (int, float)):
-        return "num"
-    if isinstance(v, str):
-        return "str"
-    return "obj"
+    return v not in (None, False, "", 0)
 
 
 def _eq(a, b):
-    ka, kb = _kind(a), _kind(b)
-    if ka == kb:
-        if ka == "str":
-            return a.lower() == b.lower()
-        if ka == "obj":
-            return a is b
-        return a == b
-    if "obj" in (ka, kb):
-        return False
-    return _num(a) == _num(b)
-
-
-def _cmp(op, a, b):
-    if _kind(a) == "str" and _kind(b) == "str":
-        a, b = a.lower(), b.lower()
-    else:
-        a, b = _num(a), _num(b)
-        if math.isnan(a) or math.isnan(b):
-            return False
-    return {"<": a < b, "<=": a <= b, ">": a > b, ">=": a >= b}[op]
+    if isinstance(a, str) and isinstance(b, str):
+        return a.lower() == b.lower()
+    if (a is None and b in ("", None)) or (b is None and a in ("", None)):
+        return True
+    if type(a) is type(b):
+        return a is b if isinstance(a, (dict, list)) else a == b
+    return False
 
 
 def to_str(v):
@@ -230,41 +172,28 @@ def to_str(v):
         return "true"
     if v is False:
         return "false"
-    if isinstance(v, float):
-        return str(int(v)) if v.is_integer() else repr(v)
     if isinstance(v, (dict, list)):
         return json.dumps(v, indent=2)
     return str(v)
 
 
 def _get(obj, name):
-    if isinstance(obj, dict):
+    if isinstance(obj, dict) and isinstance(name, str):
         if name in obj:
             return obj[name]
         low = name.lower()
-        for k, v in obj.items():
-            if isinstance(k, str) and k.lower() == low:
-                return v
-        return None
-    if isinstance(obj, list) and isinstance(name, (int, float)) and not isinstance(name, bool):
-        i = int(name)
-        return obj[i] if 0 <= i < len(obj) else None
+        return next((v for k, v in obj.items() if isinstance(k, str) and k.lower() == low), None)
     return None
-
-
-_STATUS = {"success": "success", "failure": "failure", "cancelled": "cancelled"}
 
 
 def _status_is(ctx, want):
     st = ctx.get("_status", "success")
-    if isinstance(st, (set, frozenset)):
-        return want in st
-    return st == want
+    return want in st if isinstance(st, (set, frozenset)) else st == want
 
 
 def _call(name, args, ctx):
     if name in ("success", "failure", "cancelled"):
-        return _status_is(ctx, _STATUS[name])
+        return _status_is(ctx, name)
     if name == "always":
         return True
     if name == "fromjson":
@@ -277,20 +206,7 @@ def _call(name, args, ctx):
         return json.dumps(args[0], indent=2)
     if name == "format":
         fmt = to_str(args[0])
-        # one left-to-right pass: in '{0}}}' the placeholder is read before the escaped brace
         return re.sub(r"\{\{|\}\}|\{(\d+)\}", lambda m: m.group(0)[0] if m.group(1) is None else to_str(args[1 + int(m.group(1))]), fmt)
-    if name == "contains":
-        hay, needle = args
-        if isinstance(hay, list):
-            return any(_eq(x, needle) for x in hay)
-        return to_str(needle).lower() in to_str(hay).lower()
-    if name == "startswith":
-        return to_str(args[0]).lower().startswith(to_str(args[1]).lower())
-    if name == "endswith":
-        return to_str(args[0]).lower().endswith(to_str(args[1]).lower())
-    if name == "join":
-        sep = to_str(args[1]) if len(args) > 1 else ","
-        return sep.join(to_str(x) for x in args[0]) if isinstance(args[0], list) else to_str(args[0])
     raise Unsupported(f"function {name}() is not supported")
 
 
@@ -314,11 +230,7 @@ def _ev(node, ctx):
     if op == "||":
         return a if truthy(a) else _ev(node[3], ctx)
     b = _ev(node[3], ctx)
-    if op == "==":
-        return _eq(a, b)
-    if op == "!=":
-        return not _eq(a, b)
-    return _cmp(op, a, b)
+    return _eq(a, b) if op == "==" else not _eq(a, b)
 
 
 def evaluate(src, ctx):
@@ -326,12 +238,10 @@ def evaluate(src, ctx):
     return _ev(parse(src), ctx)
 
 
-# A `}}` inside a 'string' literal (format('{{...}}')) does not close the expression.
 _TEMPLATE = re.compile(r"\$\{\{((?:'[^']*'|[^'])*?)\}\}", re.S)
 
 
 def _checked(value):
-    """A `${{` the pattern cannot close must never pass as plain text."""
     if "${{" in _TEMPLATE.sub("", value):
         raise Unsupported(f"unterminated ${{{{ in {value[:60]!r}")
     return value
@@ -347,7 +257,7 @@ def expressions(value):
 
 
 def render(value, ctx):
-    """A workflow value as GitHub would see it: a lone ${{ }} keeps its type, otherwise every expression is interpolated as a string."""
+    """A workflow value as GitHub would see it: a lone ${{ }} keeps its type, else interpolates as string."""
     if not isinstance(value, str):
         return value
     m = _TEMPLATE.fullmatch(_checked(value).strip())
@@ -378,8 +288,7 @@ def condition(src, ctx):
 
 
 def references(src, bare=False):
-    """Context paths a workflow value reads, e.g. {'secrets.CLOUDFLARE_API_TOKEN', 'github.token', 'inputs.runner'} (static, every branch).
-    Values are scanned for ${{ }} (plain text reads nothing); bare=True treats the whole string as one expression, as an `if:` is."""
+    """Static context paths read by a workflow value; bare=True treats the whole string as an expression."""
     out = set()
 
     def path(n):
@@ -399,17 +308,15 @@ def references(src, bare=False):
             if p:
                 out.add(p)
                 return
+        if n[0] == "call":
+            for a in n[2]:
+                walk(a)
+            return
         for c in n[1:]:
             if isinstance(c, tuple):
                 walk(c)
-            elif isinstance(c, list):
-                for x in c:
-                    walk(x)
 
-    if bare and isinstance(src, str) and "${{" not in src and src.strip():
-        exprs = [src]
-    else:
-        exprs = expressions(src)
+    exprs = [src] if bare and isinstance(src, str) and "${{" not in src and src.strip() else expressions(src)
     for e in exprs:
         walk(parse(e))
     return out

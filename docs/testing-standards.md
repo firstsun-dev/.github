@@ -8,10 +8,10 @@ page only says how to test it. Where a spec and the implementation disagree, rec
 
 | Layer | Proves | Does not prove | Here |
 | --- | --- | --- | --- |
+| Static (`actionlint` / `shellcheck`) | workflow syntax, `inputs.*` / `needs:` / non-`uses:` output refs, shell correctness | `$/` local action/callee existence, `$/` `with`/`secrets`/`outputs`, composite action `if:`/ordering, policy | `.github/actionlint.yaml`, `shellcheck-actions.py` |
 | Unit | pure decisions: routing, planning, gate verdicts, lock identity, validation at trust boundaries | that a workflow wires them in | `scripts/cf-preview/*.test.mjs` |
 | Integration | a script's behaviour against stubbed providers: what it calls, what it refuses, what it never leaks, order of remote effects | the provider's real behaviour | `scripts/cf-preview/test-*.sh`, `scripts/mcp/*.test.mjs` |
-| Contract | what callers and security rely on: public inputs / outputs, workflow policy evaluated per scenario | that GitHub schedules it as modelled | `check-workflows.py` |
-| Architecture | structural boundaries: which job may hold which credential, which stage may run application code, dependency direction | runtime results | `check-workflows.py`; callers' own boundary tests |
+| Contract & Architecture | workflow wiring and structural boundaries not covered by `actionlint`: `$/` refs/callees, Required Checks, credential isolation, stage ordering, gating, YAML-vs-JS lock parity | GitHub scheduling, permissions, Environments | `check-workflows.py` + minimal `gha_expr.py`; callers' own boundary tests |
 | E2E | real GitHub scheduling, permissions, reusable-workflow calls and Cloudflare | every branch of the policy | the canary on `cf-v2-scratch-caller` against the candidate SHA |
 
 Put a rule in the cheapest layer that can actually fail when the rule is broken. Do not claim a higher layer from a lower one: a stub is not
@@ -104,7 +104,10 @@ scripts/cf-preview/test.sh full
 
 ## Limits of the policy checks
 
-`gha_expr.py` implements the expression subset these workflows use; object filters, `hashFiles` and anything else fail the check. Scenarios
-model direct `needs` with `success` / `failure` / `cancelled` / `skipped` status propagation and execute the actual CI Gate command against
-fixture inputs, not GitHub's scheduler, skip propagation across calls, permissions or Environments. Engine subcommands are recognised only as
-`.../engine.sh <subcommand>`. Real behaviour is proven by the E2E canary.
+`gha_expr.py` implements ONLY the minimal expression subset used by these workflows (`==`, `!=`, `&&`, `||`, `!`, `()`, `fromJSON`, `toJSON`,
+`format`, `success`, `failure`, `cancelled`, `always`, string/integer/bool/null literals, and property/string-key access); unused operators
+(`<`, `<=`, `>`, `>=`), functions (`contains`, `startsWith`, `endsWith`, `join`), floats/hex, object filters, and `hashFiles` raise `Unsupported`
+and fail closed. Scenarios model direct `needs` with `success` / `failure` / `cancelled` / `skipped` status propagation, enforce fail-closed
+`continue-on-error` (absent or constant `false` only on critical jobs/steps), and execute the actual CI Gate command against fixture inputs
+rather than emulating GitHub's scheduler, skip propagation across calls, permissions or Environments. Engine subcommands are recognised only
+as `.../engine.sh <subcommand>`. Real behaviour is proven by the E2E canary.

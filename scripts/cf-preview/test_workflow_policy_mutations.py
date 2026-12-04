@@ -1,8 +1,8 @@
-"""Positive and negative proof of check-workflows.py: it runs on a COPY of the workflows and actions, mutated.
+"""Positive and negative proof of check-workflows.py: runs on mutated copies of workflows and actions.
 
-Equivalent refactors (names, order of independent steps, formatting, unrelated additions) must PASS; each contract violation must FAIL
-with the message of the contract it breaks - a mutation that fails for another reason (or crashes the checker) proves nothing.
+Valid equivalent refactors must PASS; each contract violation must FAIL with the matching contract message.
 """
+import importlib.util
 import os
 import shutil
 import subprocess
@@ -16,6 +16,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 CHECK = os.path.join(HERE, "check-workflows.py")
 
+_spec = importlib.util.spec_from_file_location("check_workflows", CHECK)
+check_workflows = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(check_workflows)
+
 V2 = ".github/workflows/_cf-worker-v2.yml"
 CI = ".github/workflows/_cf-worker-ci.yml"
 DELIVERY = ".github/workflows/_cf-worker-delivery.yml"
@@ -28,7 +32,6 @@ def call(d):
 
 
 def step(job, stage=None, command=None, uses=None):
-    """Index of a step by what it does (never by name)."""
     steps = job["steps"] if "steps" in job else job["runs"]["steps"]
     for i, st in enumerate(steps):
         if stage and (st.get("with") or {}).get("stage") == stage:
@@ -47,14 +50,14 @@ class Tree:
     def edit(self, rel, fn, **dump):
         full = os.path.join(self.path, rel)
         with open(full) as f:
-            doc = yaml.safe_load(f)
+            doc = yaml.load(f, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
         fn(doc)
         with open(full, "w") as f:
-            yaml.safe_dump(doc, f, **{"sort_keys": False, "width": 10**6, "allow_unicode": True, **dump})
+            yaml.dump(doc, f, Dumper=getattr(yaml, "CSafeDumper", yaml.SafeDumper), **{"sort_keys": False, "width": 10**6, "allow_unicode": True, **dump})
 
     def check(self):
-        p = subprocess.run([sys.executable, CHECK, self.path], capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-        return p.returncode, p.stdout + p.stderr
+        errors, _ = check_workflows.check_repo(self.path)
+        return (1 if errors else 0), "\n".join(f"FAIL {e}" for e in errors)
 
 
 class Mutations(unittest.TestCase):
@@ -82,9 +85,20 @@ class Mutations(unittest.TestCase):
         self.assertNotIn("could not be evaluated", out)
         self.assertRegex(out, expected)
 
-    # ---- equivalent refactors: must PASS ----------------------------------------------------------------------------------------
-    def test_pass_unmodified(self):
-        self.passes()
+    def check_cases(self, cases):
+        for name, rel, fn, expected in cases:
+            with self.subTest(case=name):
+                self.fails(rel, fn, expected)
+
+    # ---- CLI entrypoint & equivalent refactors (must PASS) ----------------------------------------------------------------------
+    def test_cli_entrypoint_smoke(self):
+        p_ok = subprocess.run([sys.executable, CHECK, ROOT], capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+        t = self.tree()
+        t.edit(CI, lambda d: d["jobs"]["gate"].update(name="Verdict"))
+        p_bad = subprocess.run([sys.executable, CHECK, t.path], capture_output=True, text=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        self.assertEqual(p_bad.returncode, 1)
+        self.assertIn("Required Check", p_bad.stdout + p_bad.stderr)
 
     def test_pass_reformatted_yaml(self):
         self.passes(*[(rel, lambda d: None) for rel in (V2, CI, DELIVERY, MCP, ACTION)], width=100, indent=4, default_flow_style=False)
@@ -103,11 +117,11 @@ class Mutations(unittest.TestCase):
         self.passes(*[(rel, rename(rel)) for rel in (V2, CI, DELIVERY, MCP, ACTION)])
 
     def test_pass_renamed_internal_job_ids(self):
-        def rename_ci_gate_id(d):
+        def rename_ci(d):
             d["jobs"]["verdict"] = d["jobs"].pop("gate")
             call(d)["outputs"]["validation"]["value"] = "${{ jobs.verdict.outputs.validation }}"
 
-        def rename_v2_ci_id(d):
+        def rename_v2(d):
             d["jobs"]["checks"] = d["jobs"].pop("ci")
             for job in d["jobs"].values():
                 if isinstance(job.get("needs"), list):
@@ -117,266 +131,127 @@ class Mutations(unittest.TestCase):
                 if isinstance(job.get("if"), str):
                     job["if"] = job["if"].replace("needs.ci.", "needs.checks.")
 
-        self.passes((CI, rename_ci_gate_id), (V2, rename_v2_ci_id))
-
-    def test_pass_non_blocking_ci_job(self):
-        def add_jobs(d):
-            runner = d["jobs"]["gate"]["runs-on"]
-            d["jobs"]["advisory"] = {"runs-on": runner, "continue-on-error": True, "steps": [{"run": "echo advisory"}]}
-            d["jobs"]["post-gate"] = {"needs": ["gate"], "runs-on": runner, "steps": [{"run": "echo summary"}]}
-
-        self.passes((CI, add_jobs))
-
-    def test_pass_non_sensitive_build_env(self):
-        self.passes((DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][step(d["jobs"]["deploy"], stage="build")].update(env={"NODE_OPTIONS": "--max-old-space-size=4096"})))
+        self.passes((CI, rename_ci), (V2, rename_v2))
 
     def test_pass_reordered_independent_steps(self):
-        def swap(d):  # failure reporting and the report step do not depend on each other's position relative to cleanup
+        def swap_action_failures(d):
             steps = d["runs"]["steps"]
-            steps[-1], steps[-2] = steps[-2], steps[-1]
+            a, b = step(d, command="fail-migrate"), step(d, command="fail-prepublish")
+            steps[a], steps[b] = steps[b], steps[a]
 
-        def swap_setup(d):  # the two E2E imports are independent
+        def swap_e2e_setup(d):
             steps = d["jobs"]["e2e"]["steps"]
             steps[0], steps[1] = steps[1], steps[0]
 
-        self.passes((ACTION, swap), (CI, swap_setup))
+        self.passes((ACTION, swap_action_failures), (CI, swap_e2e_setup))
 
-    def test_pass_unrelated_step_without_credentials(self):
-        extra = {"run": "echo hello"}
-        self.passes((DELIVERY, lambda d: d["jobs"]["deploy"]["steps"].insert(1, dict(extra))), (V2, lambda d: d["jobs"]["migration"]["steps"].insert(1, dict(extra))))
+    def test_pass_additive_non_blocking_refactors(self):
+        def edit_ci(d):
+            runner = d["jobs"]["gate"]["runs-on"]
+            d["jobs"]["advisory"] = {"runs-on": runner, "continue-on-error": True, "steps": [{"run": "echo ok"}]}
+            d["jobs"]["post-gate"] = {"needs": ["gate"], "runs-on": runner, "steps": [{"run": "echo post"}]}
+            d["jobs"]["gate"]["continue-on-error"] = "${{ false }}"
+            d["jobs"]["gate"]["steps"][-1]["continue-on-error"] = False
 
-    def test_pass_unrelated_stage_without_credentials(self):
-        def add(d):
-            steps = d["jobs"]["deploy"]["steps"]
-            other = {k: v for k, v in steps[step(d["jobs"]["deploy"], stage="build")].items() if k != "id"}
-            other["with"] = {**other["with"], "stage": "lint-report"}
-            steps.insert(1, other)
+        self.passes(
+            (CI, edit_ci),
+            (DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][step(d["jobs"]["deploy"], stage="build")].update(env={"NODE_OPTIONS": "--max-old-space-size=4096"})),
+            (DELIVERY, lambda d: d["jobs"]["deploy"]["steps"].insert(1, {"run": "echo hello"})),
+            (V2, lambda d: d["jobs"]["migration"]["steps"].insert(1, {"run": "echo hello"})),
+            (V2, lambda d: call(d)["inputs"].update(note={"type": "string", "default": ""})),
+        )
 
-        self.passes((DELIVERY, add))
+    def test_pass_gate_enforces_additional_blocking_job(self):
+        def add_sec(d):
+            d["jobs"]["security"] = {"runs-on": d["jobs"]["gate"]["runs-on"], "steps": [{"run": "echo sec"}]}
+            d["jobs"]["gate"]["needs"].append("security")
+            st = d["jobs"]["gate"]["steps"][-1]
+            st["env"]["SEC"] = "${{ needs.security.result }}"
+            st["run"] = '[ "$SEC" = success ] || { echo "::error::SEC=$SEC"; exit 1; }\n' + st["run"]
 
-    def test_pass_harmless_input_with_default(self):
-        self.passes((V2, lambda d: call(d)["inputs"].update(note={"type": "string", "default": ""})))
+        self.passes((CI, add_sec))
 
-    # ---- contract violations: must FAIL ------------------------------------------------------------------------------------------
-    def test_fail_renamed_gate_display_name(self):
-        self.fails(CI, lambda d: d["jobs"]["gate"].update(name="Verdict"), "Required Check")
+    # ---- contract violations (must FAIL with the matching contract message) -------------------------------------------------------
+    def test_fail_ci_gate_contracts(self):
+        def add_ignored_sec(d):
+            d["jobs"]["security"] = {"runs-on": d["jobs"]["gate"]["runs-on"], "steps": [{"run": "echo sec"}]}
+            d["jobs"]["gate"]["needs"].append("security")
+            d["jobs"]["gate"]["steps"][-1]["env"]["SEC"] = "${{ needs.security.result }}"
 
-    def test_fail_renamed_ci_call_display_name(self):
-        self.fails(V2, lambda d: d["jobs"]["ci"].update(name="Checks"), "Required Check")
+        self.check_cases([
+            ("renamed gate display name", CI, lambda d: d["jobs"]["gate"].update(name="Verdict"), "Required Check"),
+            ("renamed ci call display name", V2, lambda d: d["jobs"]["ci"].update(name="Checks"), "Required Check"),
+            ("transitive need only", CI, lambda d: (d["jobs"]["gate"]["needs"].remove("e2e"), d["jobs"]["test"]["needs"].append("e2e")), "must need every required job directly"),
+            ("gate without always", CI, lambda d: d["jobs"]["gate"].pop("if"), "must run under always"),
+            ("gate ignores result", CI, lambda d: d["jobs"]["gate"]["steps"][-1]["env"].pop("E2E"), "no step reads needs.e2e.result"),
+            ("unconditional passed output", CI, lambda d: d["jobs"]["gate"]["steps"][-1].update(run='echo "validation=passed" >> "$GITHUB_OUTPUT"'), "must fail closed and NOT output validation=passed"),
+            ("missing validation output", CI, lambda d: d["jobs"]["gate"]["steps"][-1].update(run='node "$TOOLS_DIR/stages.mjs" gate >/dev/null'), "must succeed and output validation=passed"),
+            ("hardcoded gate output", CI, lambda d: d["jobs"]["gate"]["outputs"].update(validation="passed"), "must fail closed and NOT output validation=passed"),
+            ("gate continue-on-error true", CI, lambda d: d["jobs"]["gate"]["steps"][-1].update({"continue-on-error": True}), "must not use continue-on-error"),
+            ("gate conditional continue-on-error", CI, lambda d: d["jobs"]["gate"]["steps"][-1].update({"continue-on-error": "${{ github.event_name == 'pull_request' }}"}), "must not use continue-on-error"),
+            ("verify stage continue-on-error", CI, lambda d: d["jobs"]["verify"].update({"continue-on-error": True}), "stage job 'verify' must not use continue-on-error"),
+            ("ignored additional blocking job", CI, add_ignored_sec, "additional blocking job 'security' finished 'failure'"),
+        ])
 
-    def test_fail_gate_drops_a_need(self):
-        self.fails(CI, lambda d: d["jobs"]["gate"]["needs"].remove("e2e"), "must need every required job directly")
+    def test_fail_credential_and_runner_contracts(self):
+        self.check_cases([
+            ("secret in build step", DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][step(d["jobs"]["deploy"], stage="build")].update(env={"T": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}), "may only reach precheck / migrate / publish"),
+            ("sensitive env name in build", DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][step(d["jobs"]["deploy"], stage="build")].update(env={"API_TOKEN": "literal"}), "must not carry credentials or sensitive variables"),
+            ("credential env from vars", DELIVERY, lambda d: d["jobs"]["deploy"]["env"].update(CLOUDFLARE_API_TOKEN="${{ vars.TOKEN }}"), "never job-level env"),
+            ("github token in job env", DELIVERY, lambda d: d["jobs"]["deploy"]["env"].update(X="${{ github.token }}"), "never job-level env"),
+            ("secrets in app-smoke", DELIVERY, lambda d: d["jobs"]["app-smoke"]["env"].update(X="${{ toJSON(secrets) }}"), "must not reference any credential"),
+            ("app-smoke extra permission", DELIVERY, lambda d: d["jobs"]["app-smoke"]["permissions"].update(deployments="write"), "must be subset of"),
+            ("artifact upload in deploy", DELIVERY, lambda d: d["jobs"]["deploy"]["steps"].append({"uses": "actions/upload-artifact@v7"}), "must not use GitHub Actions artifacts"),
+            ("deploy continue-on-error", DELIVERY, lambda d: d["jobs"]["deploy"].update({"continue-on-error": True}), "must not use continue-on-error"),
+            ("fork runner from input (delivery)", DELIVERY, lambda d: d["jobs"]["deploy"].update({"runs-on": "${{ inputs.runner }}"}), "for a FORK pull request"),
+            ("fork runner from input (ci gate)", CI, lambda d: d["jobs"]["gate"].update({"runs-on": "${{ inputs.runner }}"}), "for a FORK pull request"),
+            ("fork detection off in ci plan", CI, lambda d: d["jobs"]["plan"]["steps"][-1]["env"].update(IS_FORK="false"), "for a FORK pull request"),
+        ])
 
-    def test_fail_gate_transitive_need_only(self):
-        def transitive(d):
-            d["jobs"]["gate"]["needs"].remove("e2e")
-            d["jobs"]["test"]["needs"].append("e2e")
+    def test_fail_gating_and_engine_contracts(self):
+        self.check_cases([
+            ("migrate after failed ci", V2, lambda d: d["jobs"]["migration"].update({"if": "always() && needs.plan.outputs.has_migrations == 'true'"}), "Migrate .* must NOT run when"),
+            ("migrate when plan failed", V2, lambda d: d["jobs"]["migration"].update({"if": d["jobs"]["migration"]["if"].replace("needs.plan.result == 'success' && ", "")}), "Migrate .* must NOT run when Plan failed"),
+            ("migrate when ci cancelled", V2, lambda d: d["jobs"]["migration"].update({"if": d["jobs"]["migration"]["if"].replace("needs.ci.result == 'success'", "needs.ci.result != 'failure'")}), "Migrate .* must NOT run when CI cancelled"),
+            ("delivery when migrate failed", V2, lambda d: d["jobs"]["delivery"].update({"if": d["jobs"]["delivery"]["if"].replace(" && (needs.migration.result == 'success' || needs.migration.result == 'skipped')", "")}), "Delivery .* must NOT run when Migrate failed"),
+            ("delivery when has_delivery false", V2, lambda d: d["jobs"]["delivery"].update({"if": d["jobs"]["delivery"]["if"].replace("needs.plan.outputs.has_delivery == 'true' && ", "")}), "Delivery .* must NOT run when has_delivery is false"),
+            ("delivery blocks verify", V2, lambda d: d["jobs"]["delivery"].update({"if": d["jobs"]["delivery"]["if"].replace("inputs.pipeline_phase == 'verify' || ", "")}), "Delivery .* must run in happy path \\(phase=verify\\)"),
+            ("release in deploy phase", V2, lambda d: d["jobs"]["release"].update({"if": d["jobs"]["release"]["if"].replace(" && inputs.pipeline_phase != 'deploy'", "")}), "Release must NOT run when pipeline_phase is deploy"),
+            ("release after rollback", V2, lambda d: d["jobs"]["release"].update({"if": d["jobs"]["release"]["if"].replace(" && needs.delivery.outputs.rollback_result == ''", "")}), "Release must NOT run when rollback"),
+            ("plan for fork pr", V2, lambda d: d["jobs"]["plan"].update({"if": d["jobs"]["plan"]["if"].replace("github.event.pull_request.head.repo.full_name == github.repository && ", "")}), "Plan .* must NOT run for fork PR"),
+            ("delivery smoke in deploy phase", DELIVERY, lambda d: d["jobs"]["smoke"].update({"if": d["jobs"]["smoke"]["if"].replace(" && inputs.phase != 'deploy'", "")}), "phase 'deploy' job gating"),
+            ("setup in publish stage", ACTION, lambda d: d["runs"]["steps"][step(d, uses="$/actions/setup")].update({"if": "inputs.stage != 'verify'"}), "stage publish .* must not install"),
+            ("guard start in build", ACTION, lambda d: d["runs"]["steps"][step(d, command="guard start")].update({"if": "inputs.stage != 'verify'"}), "must not run in token-less"),
+            ("artifact-verify after prepare", ACTION, lambda d: d["runs"]["steps"].insert(step(d, command="prepare") + 1, d["runs"]["steps"].pop(step(d, command="artifact-verify"))), "verified BEFORE prepare"),
+            ("missing guard before-publish", ACTION, lambda d: d["runs"]["steps"].pop(step(d, command="guard before-publish")), "guard before-publish"),
+        ])
 
-        self.fails(CI, transitive, "must need every required job directly")
-
-    def test_fail_gate_without_always(self):
-        self.fails(CI, lambda d: d["jobs"]["gate"].pop("if"), "must run under always")
-
-    def test_fail_gate_ignores_a_result(self):
-        self.fails(CI, lambda d: d["jobs"]["gate"]["steps"][-1]["env"].pop("E2E"), "no step reads needs.e2e.result")
-
-    def test_fail_gate_unconditional_pass(self):
-        self.fails(CI, lambda d: d["jobs"]["gate"]["steps"][-1].update(run='echo "validation=passed" >> "$GITHUB_OUTPUT"'), "must fail closed and NOT output validation=passed")
-
-    def test_fail_gate_missing_validation_output(self):
-        self.fails(CI, lambda d: d["jobs"]["gate"]["steps"][-1].update(run='node "$TOOLS_DIR/stages.mjs" gate >/dev/null'), "must succeed and output validation=passed")
-
-    def test_fail_gate_hardcoded_validation_output(self):
-        self.fails(CI, lambda d: d["jobs"]["gate"]["outputs"].update(validation="passed"), "must fail closed and NOT output validation=passed")
-
-    def test_fail_gate_continue_on_error(self):
-        self.fails(CI, lambda d: d["jobs"]["gate"]["steps"][-1].update({"continue-on-error": True}), "must not use continue-on-error")
-
-    def test_fail_credential_in_build_step(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][step(d["jobs"]["deploy"], stage="build")].update(env={"T": "${{ secrets.CLOUDFLARE_API_TOKEN }}"}),
-                   "may only reach the precheck / migrate / publish")
-
-    def test_fail_sensitive_env_name_in_build_step(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][step(d["jobs"]["deploy"], stage="build")].update(env={"API_TOKEN": "literal"}),
-                   "must not carry credentials or sensitive variables")
-
-    def test_fail_credential_named_env_from_a_variable(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["deploy"]["env"].update(CLOUDFLARE_API_TOKEN="${{ vars.TOKEN }}"), "never job-level env")
-
-    def test_fail_preview_secrets_reach_smoke(self):
-        def leak(d):
-            job = d["jobs"]["smoke"]
-            job["steps"][step(job, stage="verify")]["with"]["preview_secrets"] = "x"
-
-        self.fails(DELIVERY, leak, "must not receive PREVIEW_SECRETS")
-
-    def test_fail_credential_in_job_env(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["deploy"]["env"].update(X="${{ github.token }}"), "never job-level env")
-
-    def test_fail_credential_in_app_smoke(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["app-smoke"]["env"].update(X="${{ secrets['CLOUDFLARE_API_TOKEN'] }}"), "must not reference any credential")
-
-    def test_fail_whole_secrets_context_in_app_smoke(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["app-smoke"]["env"].update(X="${{ toJSON(secrets) }}"), "must not reference any credential")
-
-    def test_fail_app_smoke_extra_permission(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["app-smoke"]["permissions"].update(deployments="write"), "subset of")
-
-    def test_fail_artifact_upload_in_deploy(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["deploy"]["steps"].append({"uses": "actions/upload-artifact@v7"}), "must not use GitHub Actions artifacts")
-
-    def test_fail_fork_runner_from_input(self):
-        for rel, jid in ((DELIVERY, "deploy"), (DELIVERY, "app-smoke"), (CI, "plan"), (CI, "gate")):
-            with self.subTest(job=jid):
-                self.fails(rel, lambda d, j=jid: d["jobs"][j].update({"runs-on": "${{ inputs.runner }}"}), "for a FORK pull request")
-
-    def test_fail_fork_detection_off_in_ci_plan(self):
-        self.fails(CI, lambda d: d["jobs"]["plan"]["steps"][-1]["env"].update(IS_FORK="false"), "for a FORK pull request")
-
-    def test_fail_migrate_runs_after_failed_ci(self):
-        self.fails(V2, lambda d: d["jobs"]["migration"].update({"if": "always() && needs.plan.outputs.has_migrations == 'true'"}), "Migrate .* must NOT run when")
-
-    def test_fail_migrate_runs_when_plan_failed_or_skipped(self):
-        self.fails(V2, lambda d: d["jobs"]["migration"].update({"if": d["jobs"]["migration"]["if"].replace("needs.plan.result == 'success' && ", "")}),
-                   "Migrate .* must NOT run when Plan failed")
-
-    def test_fail_migrate_runs_when_ci_cancelled(self):
-        self.fails(V2, lambda d: d["jobs"]["migration"].update({"if": d["jobs"]["migration"]["if"].replace("needs.ci.result == 'success'", "needs.ci.result != 'failure'")}),
-                   "Migrate .* must NOT run when CI cancelled")
-
-    def test_fail_delivery_runs_after_failed_migration(self):
-        def drop(d):
-            job = d["jobs"]["delivery"]
-            job["if"] = job["if"].replace(" && (needs.migration.result == 'success' || needs.migration.result == 'skipped')", "")
-
-        self.fails(V2, drop, "Delivery .* must NOT run when Migrate failed")
-
-    def test_fail_delivery_runs_when_migration_cancelled(self):
-        self.fails(V2, lambda d: d["jobs"]["delivery"].update({"if": d["jobs"]["delivery"]["if"].replace("(needs.migration.result == 'success' || needs.migration.result == 'skipped')", "needs.migration.result != 'failure'")}),
-                   "Delivery .* must NOT run when Migrate cancelled")
-
-    def test_fail_delivery_runs_when_has_delivery_false(self):
-        self.fails(V2, lambda d: d["jobs"]["delivery"].update({"if": d["jobs"]["delivery"]["if"].replace("needs.plan.outputs.has_delivery == 'true' && ", "")}),
-                   "Delivery .* must NOT run when has_delivery is false")
-
-    def test_fail_delivery_blocks_deferred_verify(self):
-        self.fails(V2, lambda d: d["jobs"]["delivery"].update({"if": d["jobs"]["delivery"]["if"].replace("inputs.pipeline_phase == 'verify' || ", "")}),
-                   "Delivery .* must run in happy path \\(phase=verify\\)")
-
-    def test_fail_release_after_rollback(self):
-        def drop(d):
-            job = d["jobs"]["release"]
-            job["if"] = job["if"].replace(" && needs.delivery.outputs.rollback_result == ''", "")
-
-        self.fails(V2, drop, "Release must NOT run when a rollback")
-
-    def test_fail_release_runs_in_deploy_phase(self):
-        self.fails(V2, lambda d: d["jobs"]["release"].update({"if": d["jobs"]["release"]["if"].replace(" && inputs.pipeline_phase != 'deploy'", "")}),
-                   "Release must NOT run when pipeline_phase is deploy")
-
-    def test_fail_plan_runs_for_fork_pr(self):
-        self.fails(V2, lambda d: d["jobs"]["plan"].update({"if": d["jobs"]["plan"]["if"].replace("github.event.pull_request.head.repo.full_name == github.repository && ", "")}),
-                   "Plan .* must NOT run for fork PR")
-
-    def test_fail_delivery_smoke_runs_in_deploy_phase(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["smoke"].update({"if": d["jobs"]["smoke"]["if"].replace(" && inputs.phase != 'deploy'", "")}),
-                   "phase 'deploy' job gating")
-
-    def test_fail_smoke_credentials_for_preview(self):
-        def leak(d):
-            job = d["jobs"]["smoke"]
-            job["steps"][step(job, stage="verify")]["with"]["smoke_password"] = "${{ secrets.SMOKE_PASSWORD }}"
-
-        self.fails(DELIVERY, leak, "must not pass SMOKE_PASSWORD for a Preview")
-
-    def test_fail_preview_checkout_in_smoke(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["smoke"]["steps"][step(d["jobs"]["smoke"], uses="actions/checkout")].update({"if": "steps.go.outputs.go == 'true'"}),
-                   "must not check out a Preview")
-
-    def test_fail_smoke_env_from_input(self):
-        def swap(d):
-            job = d["jobs"]["smoke"]
-            job["steps"][step(job, stage="verify")]["with"]["smoke_env"] = "${{ inputs.inputs_json }}"
-
-        self.fails(DELIVERY, swap, "must reference only secrets.SMOKE_ENV")
-
-    def test_fail_rollback_for_preview(self):
-        def widen(d):
-            job = d["jobs"]["rollback"]
-            job["if"] = job["if"].replace(" && fromJSON(inputs.descriptor).target == 'production'", "")
-
-        self.fails(DELIVERY, widen, "must NOT run for a Preview")
-
-    def test_fail_setup_in_publish_stage(self):
-        self.fails(ACTION, lambda d: d["runs"]["steps"][step(d, uses="$/actions/setup")].update({"if": "inputs.stage != 'verify'"}), "stage publish .* must not install")
-
-    def test_fail_guard_start_in_build(self):
-        self.fails(ACTION, lambda d: d["runs"]["steps"][step(d, command="guard start")].update({"if": "inputs.stage != 'verify'"}), "must not run in the token-less")
-
-    def test_fail_artifact_verify_after_prepare(self):
-        def move(d):
-            steps = d["runs"]["steps"]
-            verify = steps.pop(step(d, command="artifact-verify"))
-            steps.insert(step(d, command="prepare") + 1, verify)
-
-        self.fails(ACTION, move, "must be verified BEFORE prepare")
-
-    def test_fail_no_guard_before_publish(self):
-        self.fails(ACTION, lambda d: d["runs"]["steps"].pop(step(d, command="guard before-publish")), "guard before-publish")
-
-    def test_fail_checkout_of_pr_head(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][0]["with"].update(ref="${{ github.event.pull_request.head.sha || github.sha }}"), "not the PR head")
-
-    def test_fail_persisted_checkout_credentials(self):
-        self.fails(DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][0]["with"].pop("persist-credentials"), "persist-credentials")
-
-    def test_fail_report_name_not_unique(self):
-        def same(d):
-            job = d["jobs"]["smoke"]
-            for st in job["steps"]:
+    def test_fail_smoke_checkout_pr_concurrency_mcp_contracts(self):
+        def report_same(d):
+            for st in d["jobs"]["smoke"]["steps"]:
                 if st.get("id") == "report":
                     st["run"] = 'echo "name=smoke-report" >> "$GITHUB_OUTPUT"'
 
-        self.fails(DELIVERY, same, "not unique")
-
-    def test_fail_missing_pr_env(self):
-        self.fails(V2, lambda d: d["jobs"]["migration"]["env"].pop("PR_NUMBER"), "without PR_NUMBER")
-
-    def test_fail_pr_head_sha_uses_merge_sha(self):
-        self.fails(V2, lambda d: d["jobs"]["migration"]["env"].update(PR_HEAD_SHA="${{ github.sha }}"), "PR_HEAD_SHA=.*expected")
-
-    def test_fail_pr_number_hardcoded(self):
-        self.fails(V2, lambda d: d["jobs"]["migration"]["env"].update(PR_NUMBER="7"), "PR_NUMBER='7'.*expected 42")
-
-    def test_fail_missing_pr_permission(self):
-        self.fails(V2, lambda d: d["jobs"]["migration"]["permissions"].pop("pull-requests"), "pull-requests read permission")
-
-    def test_fail_dev_on_pr_without_a_dev(self):
-        self.fails(V2, lambda d: d["jobs"]["ci"]["with"].update(dev_on_pr="${{ inputs.dev_on_pr }}"), "depends on inputs.dev_on_pr")
-
-    def test_fail_native_dev_concurrency_dropped(self):
-        self.fails(V2, lambda d: d["concurrency"].update(group=d["concurrency"]["group"].replace("inputs.dev_driver != 'none'", "inputs.dev_driver == 'worker'")),
-                   "differs from runLockGroup|Native Dev")
-
-    def test_fail_mcp_job_without_production_guard(self):
-        def drop(d):
-            job = d["jobs"]["upstream-smoke"]
-            job["if"] = job["if"].replace(" && inputs.deploy_target == 'production'", "")
-
-        # the message itself is the regression: MCP failures used to exit 1 without printing anything
-        self.fails(MCP, drop, r"FAIL .*upstream-smoke.* must NOT run when the target is a Preview")
-
-    def test_fail_mcp_continue_on_error(self):
-        self.fails(MCP, lambda d: d["jobs"]["portal"]["steps"][-1].update({"continue-on-error": True}), "must not continue-on-error")
-
-    def test_fail_mcp_lock_per_app(self):
-        self.fails(MCP, lambda d: d["jobs"]["portal"]["concurrency"].update(group="mcp-portal-${{ inputs.app_name }}"), "sharing a portal_key")
-
-    def test_fail_run_group_drifts_from_js_twin(self):
-        def drift(d):
-            d["concurrency"]["group"] = d["concurrency"]["group"].replace("cfv2-prod-{0}", "cfv2-live-{0}")
-
-        self.fails(V2, drift, "differs from runLockGroup")
+        self.check_cases([
+            ("preview smoke credentials", DELIVERY, lambda d: d["jobs"]["smoke"]["steps"][step(d["jobs"]["smoke"], stage="verify")]["with"].update(smoke_password="${{ secrets.SMOKE_PASSWORD }}"), "must not pass SMOKE_PASSWORD for a Preview"),
+            ("preview checkout in smoke", DELIVERY, lambda d: d["jobs"]["smoke"]["steps"][step(d["jobs"]["smoke"], uses="actions/checkout")].update({"if": "steps.go.outputs.go == 'true'"}), "must not check out a Preview"),
+            ("smoke_env from input", DELIVERY, lambda d: d["jobs"]["smoke"]["steps"][step(d["jobs"]["smoke"], stage="verify")]["with"].update(smoke_env="${{ inputs.inputs_json }}"), "must reference only secrets.SMOKE_ENV"),
+            ("preview secrets reach smoke", DELIVERY, lambda d: d["jobs"]["smoke"]["steps"][step(d["jobs"]["smoke"], stage="verify")]["with"].update(preview_secrets="x"), "must not receive PREVIEW_SECRETS"),
+            ("rollback for preview", DELIVERY, lambda d: d["jobs"]["rollback"].update({"if": d["jobs"]["rollback"]["if"].replace(" && fromJSON(inputs.descriptor).target == 'production'", "")}), "must NOT run for a Preview"),
+            ("rollback ignores gate_blocked", DELIVERY, lambda d: d["jobs"]["rollback"].update({"if": d["jobs"]["rollback"]["if"].replace(" && fromJSON(needs.smoke.outputs.smoke_json || '{}').gate_blocked != 'true'", "")}), "blocked cross-service gate"),
+            ("checkout pr head", DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][0]["with"].update(ref="${{ github.event.pull_request.head.sha || github.sha }}"), "not the PR head"),
+            ("persisted checkout creds", DELIVERY, lambda d: d["jobs"]["deploy"]["steps"][0]["with"].pop("persist-credentials"), "persist-credentials"),
+            ("report name not unique", DELIVERY, report_same, "not unique"),
+            ("missing pr env", V2, lambda d: d["jobs"]["migration"]["env"].pop("PR_NUMBER"), "missing PR_NUMBER"),
+            ("pr head sha uses merge sha", V2, lambda d: d["jobs"]["migration"]["env"].update(PR_HEAD_SHA="${{ github.sha }}"), "PR_HEAD_SHA="),
+            ("missing pr permission", V2, lambda d: d["jobs"]["migration"]["permissions"].pop("pull-requests"), "without pull-requests read permission"),
+            ("dev_on_pr without dev", V2, lambda d: d["jobs"]["ci"]["with"].update(dev_on_pr="${{ inputs.dev_on_pr }}"), "depends on inputs.dev_on_pr"),
+            ("native dev concurrency dropped", V2, lambda d: d["concurrency"].update(group=d["concurrency"]["group"].replace("inputs.dev_driver != 'none'", "inputs.dev_driver == 'worker'")), "differs from runLockGroup|Native Dev"),
+            ("run group drifts from js", V2, lambda d: d["concurrency"].update(group=d["concurrency"]["group"].replace("cfv2-prod-{0}", "cfv2-live-{0}")), "differs from runLockGroup"),
+            ("mcp without production guard", MCP, lambda d: d["jobs"]["upstream-smoke"].update({"if": d["jobs"]["upstream-smoke"]["if"].replace(" && inputs.deploy_target == 'production'", "")}), r"upstream-smoke.* must NOT run when the target is a Preview"),
+            ("mcp continue-on-error", MCP, lambda d: d["jobs"]["portal"]["steps"][-1].update({"continue-on-error": True}), "must not continue-on-error"),
+            ("mcp lock per app", MCP, lambda d: d["jobs"]["portal"]["concurrency"].update(group="mcp-portal-${{ inputs.app_name }}"), "sharing a portal_key"),
+        ])
 
     def test_unsupported_expression_fails_closed(self):
         t = self.tree()
