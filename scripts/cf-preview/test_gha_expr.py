@@ -25,7 +25,7 @@ class Semantics(unittest.TestCase):
         self.assertTrue(evaluate("'ABC' == 'abc'", {}), "strings compare case-insensitively")
         self.assertTrue(evaluate("inputs.flag == true", CTX))
         self.assertTrue(evaluate("'1' == 1", {}), "mixed types coerce to numbers")
-        self.assertTrue(evaluate("null == ''", {}) is False or evaluate("null == ''", {}) is True)  # documented: both coerce to 0
+        self.assertTrue(evaluate("null == ''", {}), "both coerce to 0")
         self.assertTrue(evaluate("null == 0", {}))
         self.assertFalse(evaluate("'a' == 0", {}), "NaN never equals")
 
@@ -54,6 +54,17 @@ class Semantics(unittest.TestCase):
         self.assertTrue(condition("!cancelled()", {"_status": "failure"}))
         self.assertTrue(condition("${{ inputs.flag }}", CTX), "an `if` may be wrapped in ${{ }}")
         self.assertTrue(condition(None, {}), "a missing `if` runs on success")
+
+    def test_braces_inside_a_string_literal(self):
+        e = "${{ format('{{\"a\":{0}}}', inputs.runner) }}"
+        self.assertEqual(render(e, CTX), '{"a":linux}')
+        self.assertEqual(references(e), {"inputs.runner"})
+        for bad in ("${{ inputs.runner", "x-${{ 'a }}"):
+            with self.assertRaises(Unsupported, msg=bad):
+                references(bad)
+
+    def test_two_expressions_are_interpolated(self):
+        self.assertEqual(render("${{ inputs.runner }}${{ inputs.flag }}", CTX), "linuxtrue")
 
     def test_render(self):
         self.assertEqual(render("${{ inputs.flag }}", CTX), True, "a lone expression keeps its type")

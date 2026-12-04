@@ -5,6 +5,15 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin"
 fail=0; ok(){ echo "PASS: $1"; }; bad(){ echo "FAIL: $1"; fail=1; }
+# refused <label> <token[,token...]> <cmd...>: the command must exit non-zero AND name every token (stage, credential, id) on stderr. Exactly one
+# PASS or FAIL line either way, so a reworded message can never make the case silently disappear.
+refused() {
+  local label="$1" tokens="$2" t; shift 2
+  : > "$T/err"
+  if "$@" >/dev/null 2>"$T/err"; then bad "$label (accepted)"; return; fi
+  for t in ${tokens//,/ }; do grep -qiF -- "$t" "$T/err" || { bad "$label (refused without naming '$t')"; cat "$T/err"; return; }; done
+  ok "$label"
+}
 TOOLS="$ROOT/actions/cf-preview"; ENGINE="$TOOLS/engine.sh"; GUARD="$TOOLS/guard.sh"
 
 # ---- credential boundary of the engine stages ---------------------------------------------------------------------------------------------------
@@ -16,7 +25,7 @@ init() { # <stage> [env...]: runs engine init the way the action does
     ENGINE_DESCRIPTOR="$DESC" ENGINE_D1_EXPECT= GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/4/merge CFV2_PR_ACTION=synchronize "$@" "$ENGINE" init >/dev/null 2>"$T/err"
 }
 init build && ok "build: initialises without credentials" || { bad "build: initialises without credentials"; cat "$T/err"; }
-init build CLOUDFLARE_API_TOKEN=t CLOUDFLARE_ACCOUNT_ID=a && bad "build: a Cloudflare credential is refused" || { grep -q "must not receive Cloudflare credentials" "$T/err" && ok "build: a Cloudflare credential is refused"; }
+refused "build: a Cloudflare credential is refused" build,Cloudflare init build CLOUDFLARE_API_TOKEN=t CLOUDFLARE_ACCOUNT_ID=a
 init build CLOUDFLARE_API_TOKEN=t && bad "build: a lone token is refused" || ok "build: a lone token is refused"
 init verify CLOUDFLARE_ACCOUNT_ID=a && bad "verify (smoke): credentials refused" || ok "verify (smoke): credentials refused"
 init app-smoke CLOUDFLARE_API_TOKEN=t && bad "app-smoke: a Cloudflare credential is refused" || ok "app-smoke: a Cloudflare credential is refused"
@@ -93,15 +102,16 @@ grep -rqs 'internal-secret-value\|csecret\|psecret' "$T/s-app-smoke" "$T/rt" && 
 grep -q 'internal-secret-value\|csecret' "$T/s-app-smoke/inputs.json" && bad "inputs_json must carry no credential" || ok "inputs_json carries no smoke credential (the secret is not part of the public input contract)"
 grep -q 'internal-secret-value' "$T/s-verify/smoke.env" && ok "verify: the trusted Smoke stage has the SMOKE_ENV secret (authenticated probing is preserved)" || bad "verify: trusted smoke.env"
 # Negative contract: a credential-named PUBLIC smoke_vars, or the secret handed to a non-trusted stage, is refused (never silently ignored).
-senv neg1 CFV2_SMOKE_SECRETS= INPUTS_JSON='{"app_name":"blog","build_cmd":"true","production_rollback_policy":"manual","preview_policy":"pr","smoke_vars":"INTERNAL_API_KEY=oops"}' ENGINE_TARGET=preview ENGINE_KIND=native-branch ENGINE_STAGE=app-smoke ENGINE_DESCRIPTOR="$DESC" ENGINE_D1_EXPECT= CFV2_PR_ACTION=synchronize "$ENGINE" init >/dev/null 2>"$T/err" \
-  && bad "a credential-named smoke_vars (INTERNAL_API_KEY) must be refused" || { grep -q "looks like a credential" "$T/err" && ok "smoke_vars: a credential-looking name (INTERNAL_API_KEY) is refused with the SMOKE_ENV hint"; }
-senv neg2 CFV2_SMOKE_SECRETS="$SECRET_TXT" INPUTS_JSON="$SMK" ENGINE_TARGET=preview ENGINE_KIND=native-branch ENGINE_STAGE=app-smoke ENGINE_DESCRIPTOR="$DESC" ENGINE_D1_EXPECT= CFV2_PR_ACTION=synchronize "$ENGINE" init >/dev/null 2>"$T/err" \
-  && bad "SMOKE_ENV handed to app-smoke must be refused" || { grep -q "must not reach the 'app-smoke' stage" "$T/err" && ok "init: SMOKE_ENV handed to the app-smoke stage is refused"; }
+refused "smoke_vars: a credential-looking name (INTERNAL_API_KEY) is refused with the SMOKE_ENV hint" INTERNAL_API_KEY,SMOKE_ENV \
+  senv neg1 CFV2_SMOKE_SECRETS= INPUTS_JSON='{"app_name":"blog","build_cmd":"true","production_rollback_policy":"manual","preview_policy":"pr","smoke_vars":"INTERNAL_API_KEY=oops"}' ENGINE_TARGET=preview ENGINE_KIND=native-branch ENGINE_STAGE=app-smoke ENGINE_DESCRIPTOR="$DESC" ENGINE_D1_EXPECT= CFV2_PR_ACTION=synchronize "$ENGINE" init
+refused "init: SMOKE_ENV handed to the app-smoke stage is refused" SMOKE_ENV,app-smoke \
+  senv neg2 CFV2_SMOKE_SECRETS="$SECRET_TXT" INPUTS_JSON="$SMK" ENGINE_TARGET=preview ENGINE_KIND=native-branch ENGINE_STAGE=app-smoke ENGINE_DESCRIPTOR="$DESC" ENGINE_D1_EXPECT= CFV2_PR_ACTION=synchronize "$ENGINE" init
 senv neg3 CFV2_SMOKE_SECRETS="$SECRET_TXT" INPUTS_JSON="$SMK" ENGINE_TARGET=preview ENGINE_KIND=native-branch ENGINE_STAGE=build ENGINE_DESCRIPTOR="$DESC" ENGINE_D1_EXPECT= CFV2_PR_ACTION=synchronize "$ENGINE" init >/dev/null 2>"$T/err" \
   && bad "SMOKE_ENV handed to Build must be refused" || ok "init: SMOKE_ENV handed to the Build stage is refused"
 grep -q 'internal-secret-value' "$T/err" && bad "the secret value must never be echoed in an error" || ok "errors never echo the secret value"
 rm -f "$T"/mark*
-senv verify APP_SMOKE_RESULT=failure PUBLISHED_URL=https://pr-4-blog.x.workers.dev "$ENGINE" smoke >/dev/null 2>"$T/err" && bad "smoke: a failed app-smoke must fail the Preview" || { grep -q "application smoke command did not pass" "$T/err" && ok "smoke: a Preview whose app-smoke did not succeed is not verified"; }
+refused "smoke: a Preview whose app-smoke did not succeed is not verified" app-smoke,failure \
+  senv verify APP_SMOKE_RESULT=failure PUBLISHED_URL=https://pr-4-blog.x.workers.dev "$ENGINE" smoke
 senv verify APP_SMOKE_RESULT= PUBLISHED_URL=https://pr-4-blog.x.workers.dev "$ENGINE" smoke >/dev/null 2>/dev/null && bad "smoke: a missing app-smoke result must fail closed" || ok "smoke: a missing / skipped app-smoke result fails closed"
 senv verify APP_SMOKE_RESULT=success CF_ACCESS_CLIENT_ID= PUBLISHED_URL=https://pr-4-blog.x.workers.dev "$ENGINE" smoke 2>"$T/err" | grep -q '^smoke_level=content$' && [ ! -e "$T/mark.ran" ] \
   && ok "smoke: with a passing app-smoke the credential-bearing job verifies by probe and NEVER runs the PR command" || { bad "smoke: Preview verifies without running the PR command"; cat "$T/err"; }
@@ -125,9 +135,8 @@ DESCP="$(node --input-type=module -e "import {targetDescriptor} from '$TOOLS/del
 menv() { env -i PATH="$PATH" HOME="$T" RUNNER_TEMP="$T/rt" STATE_DIR="$T/s-mig" TOOLS_DIR="$TOOLS" GITHUB_WORKSPACE="$T/mw" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=9 "$@"; }
 menv INPUTS_JSON='{"app_name":"blog","build_cmd":"true","production_rollback_policy":"manual","d1_migrations":true}' ENGINE_TARGET=prod ENGINE_KIND=production ENGINE_STAGE=migrate \
   ENGINE_DESCRIPTOR="$DESCP" ENGINE_D1_EXPECT=DB-PLANNED CLOUDFLARE_API_TOKEN=t CLOUDFLARE_ACCOUNT_ID=a "$ENGINE" init >/dev/null 2>"$T/err" || { bad "migrate stage init"; cat "$T/err"; }
-menv INPUTS_JSON='{"app_name":"blog","build_cmd":"true","production_rollback_policy":"manual","d1_migrations":true}' ENGINE_TARGET=prod "$ENGINE" migrate >/dev/null 2>"$T/err" \
-  && bad "migrate: a source config binding another D1 than the plan must be refused" \
-  || { grep -q "source config binds D1 'DB-REAL' for production but the plan expects 'DB-PLANNED'" "$T/err" && ok "migrate: refuses a D1 other than the plan's, with no artifact and no build" || { bad "migrate: wrong refusal"; cat "$T/err"; }; }
+refused "migrate: refuses a D1 other than the plan's, with no artifact and no build" DB-REAL,DB-PLANNED \
+  menv INPUTS_JSON='{"app_name":"blog","build_cmd":"true","production_rollback_policy":"manual","d1_migrations":true}' ENGINE_TARGET=prod "$ENGINE" migrate
 
 # ---- Dev on Native Preview (engine target `preview`, delivery target `dev`): a PROTECTED delivery. Its application smoke command runs in the trusted Smoke job
 # (the Smoke job checks the source out for it) - there is NO app-smoke job (that job is for a true Preview only), so a skipped app-smoke must not fail it. ----

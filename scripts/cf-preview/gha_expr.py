@@ -270,7 +270,8 @@ def _call(name, args, ctx):
         return json.dumps(args[0], indent=2)
     if name == "format":
         fmt = to_str(args[0])
-        return re.sub(r"\{(\d+)\}", lambda m: to_str(args[1 + int(m.group(1))]), fmt.replace("{{", "\0").replace("}}", "\1")).replace("\0", "{").replace("\1", "}")
+        # one left-to-right pass: in '{0}}}' the placeholder is read before the escaped brace
+        return re.sub(r"\{\{|\}\}|\{(\d+)\}", lambda m: m.group(0)[0] if m.group(1) is None else to_str(args[1 + int(m.group(1))]), fmt)
     if name == "contains":
         hay, needle = args
         if isinstance(hay, list):
@@ -318,7 +319,15 @@ def evaluate(src, ctx):
     return _ev(parse(src), ctx)
 
 
-_TEMPLATE = re.compile(r"\$\{\{(.*?)\}\}", re.S)
+# A `}}` inside a 'string' literal (format('{{...}}')) does not close the expression.
+_TEMPLATE = re.compile(r"\$\{\{((?:'[^']*'|[^'])*?)\}\}", re.S)
+
+
+def _checked(value):
+    """A `${{` the pattern cannot close must never pass as plain text."""
+    if "${{" in _TEMPLATE.sub("", value):
+        raise Unsupported(f"unterminated ${{{{ in {value[:60]!r}")
+    return value
 
 
 def expressions(value):
@@ -327,15 +336,15 @@ def expressions(value):
         return [e for v in value.values() for e in expressions(v)]
     if isinstance(value, list):
         return [e for v in value for e in expressions(v)]
-    return [m.group(1).strip() for m in _TEMPLATE.finditer(value)] if isinstance(value, str) else []
+    return [m.group(1).strip() for m in _TEMPLATE.finditer(_checked(value))] if isinstance(value, str) else []
 
 
 def render(value, ctx):
     """A workflow value as GitHub would see it: a lone ${{ }} keeps its type, otherwise every expression is interpolated as a string."""
     if not isinstance(value, str):
         return value
-    m = _TEMPLATE.fullmatch(value.strip())
-    if m:
+    m = _TEMPLATE.fullmatch(_checked(value).strip())
+    if m and len(_TEMPLATE.findall(value)) == 1:
         return evaluate(m.group(1).strip(), ctx)
     return _TEMPLATE.sub(lambda mm: to_str(evaluate(mm.group(1).strip(), ctx)), value)
 
