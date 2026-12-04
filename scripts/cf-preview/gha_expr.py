@@ -11,8 +11,8 @@ Scope (and its limits, stated so nobody mistakes this for GitHub's engine):
     JavaScript-like && / || that return an operand
   * functions: fromJSON, toJSON, format, contains, startsWith, endsWith, join, success, failure, cancelled, always
   * object filters (a.*.b), hashFiles and anything else raise Unsupported. A check that meets Unsupported must FAIL, never pass.
-Status functions read ctx['_status'] ('success' | 'failure' | 'cancelled'); an `if:` without any status function gets GitHub's
-implicit `success() &&`.
+Status functions read ctx['_status'] ('success' | 'failure' | 'cancelled' | 'skipped' or a set/frozenset of active statuses);
+an `if:` without any status function gets GitHub's implicit `success() &&`.
 """
 import json
 import math
@@ -255,9 +255,16 @@ def _get(obj, name):
 _STATUS = {"success": "success", "failure": "failure", "cancelled": "cancelled"}
 
 
+def _status_is(ctx, want):
+    st = ctx.get("_status", "success")
+    if isinstance(st, (set, frozenset)):
+        return want in st
+    return st == want
+
+
 def _call(name, args, ctx):
     if name in ("success", "failure", "cancelled"):
-        return ctx.get("_status", "success") == _STATUS[name]
+        return _status_is(ctx, _STATUS[name])
     if name == "always":
         return True
     if name == "fromjson":
@@ -358,7 +365,7 @@ def _uses_status(node):
 def condition(src, ctx):
     """Truth of an `if:` (with or without ${{ }}); missing `if` means success()."""
     if src is None or src == "":
-        return ctx.get("_status", "success") == "success"
+        return _status_is(ctx, "success")
     if isinstance(src, bool):
         return src
     s = str(src).strip()
@@ -367,7 +374,7 @@ def condition(src, ctx):
         s = m.group(1).strip()
     node = parse(s)
     v = truthy(_ev(node, ctx))
-    return v if _uses_status(node) else v and ctx.get("_status", "success") == "success"
+    return v if _uses_status(node) else v and _status_is(ctx, "success")
 
 
 def references(src, bare=False):

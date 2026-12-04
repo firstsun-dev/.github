@@ -23,14 +23,23 @@ Assert the contract. Let the detail change.
 
 | Stable contract | Implementation detail |
 | --- | --- |
-| a public input, output or secret name | display names of jobs and steps (unless branch protection uses them) |
-| "no credential reaches the build" | which line or step index holds the credential-free build |
+| a public input, output or secret name | internal job display names (not Required Checks), step display names |
+| public Required Check display names (`<caller job> / CI / Gate`, `Pipeline Gate`) | internal job IDs when references are updated, temporary file names under `.wrangler/` |
+| "no credential or sensitive var reaches the build" | which line or step index holds the credential-free build, non-sensitive build env settings (`NODE_OPTIONS`) |
 | "a fork pull request runs on an approved hosted runner" | the text of the `runs-on` expression |
 | "these two runs serialize, those are isolated" | the exact concurrency group string |
 | "refused, naming the stage / credential / id" | the sentence of the error message |
 | "this option has this value" | the order of command-line options |
 | "verify before the first remote effect" | the order of independent steps |
-| `engine.sh <subcommand>`, cf-deploy `stage`, descriptor schema (internal interfaces between jobs) | job ids, temporary file names under `.wrangler/` |
+| `engine.sh <subcommand>`, cf-deploy `stage`, descriptor schema (internal interfaces between jobs) | YAML formatting and unrelated non-blocking additions |
+
+## Contract boundaries: names, allowlists, engine, and callers
+
+1. **Internal names**: Internal job IDs (when all `needs` / `jobs.*.outputs.*` / `needs.*.result` references are updated), internal job display names that are not Required Checks, step display names, and temporary filenames may be refactored freely.
+2. **Public Required Check names**: `<caller job> / CI / Gate` is a public branch-protection contract (`_cf-worker-v2.yml` CI call display name `CI` and `_cf-worker-ci.yml` verdict job display name `Gate`), alongside `Pipeline Gate` in `.github/workflows/cf-worker-v2-ci.yml`. Note: on GitHub Free private repositories (`heaven-monorepo`, `blog`, `innovation-apps`), the rulesets and branch-protection API endpoints return HTTP 403, and `.github`'s `main` ruleset is disabled without required status checks; documented contracts in `docs/cf-worker-v2.md` and caller workflows are therefore the authoritative source, and tests must never alter branch protection.
+3. **Security allowlists**: Approved hosted runners (`ubuntu-24.04`), job `permissions`, credential/sensitive env boundaries (including build-step sensitivity checks and `SMOKE_ENV`), resource allow/deny lists, and descriptor format checks (`validateDescriptor`) are security contracts and must never be widened or relaxed for extensibility.
+4. **Engine contract**: Owned and verified in this repository (`scripts/cf-preview/`).
+5. **Caller contract**: Owned and verified in each caller repository (`with:` inputs, change detection, bindings, app integration, and product behavior). Callers must NOT copy `gha_expr.py` or introduce large custom workflow checkers.
 
 ## When a hardcoded assertion is legitimate
 
@@ -96,5 +105,6 @@ scripts/cf-preview/test.sh full
 ## Limits of the policy checks
 
 `gha_expr.py` implements the expression subset these workflows use; object filters, `hashFiles` and anything else fail the check. Scenarios
-model `needs` (direct only) and status functions, not GitHub's scheduler, skip propagation across calls, permissions or Environments. Engine
-subcommands are recognised only as `.../engine.sh <subcommand>`. Real behaviour is proven by the E2E canary.
+model direct `needs` with `success` / `failure` / `cancelled` / `skipped` status propagation and execute the actual CI Gate command against
+fixture inputs, not GitHub's scheduler, skip propagation across calls, permissions or Environments. Engine subcommands are recognised only as
+`.../engine.sh <subcommand>`. Real behaviour is proven by the E2E canary.

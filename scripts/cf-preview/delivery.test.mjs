@@ -317,9 +317,13 @@ test('lock identity: runs that touch one resource serialize, everything else is 
   assert.equal(preview({ runId: '10' }), preview(), 'one PR Preview, across runs');
   assert.equal(pr({}, { preview_policy: 'pr', dev_on_pr: false }), preview(), 'opt-out keeps the Preview group');
 
+  assert.equal(onDev({}, { dev_driver: 'worker' }), promote({ dev_driver: 'worker' }), 'worker Dev driver shares Dev lock between PR and dispatch');
+  assert.equal(onDev({}, { ...D1, dev_driver: 'worker' }), promote({ ...D1, dev_driver: 'worker' }), 'worker Dev driver shares nonprod D1 lock');
+
   // isolate: different groups
   const distinct = [g(), promote(), preview(), preview({ prNumber: '6' }), preview({}, { app_name: 'b' }), g({}, { app_name: 'b' }), promote({ app_name: 'b' }), g({}, D1), promote(D1)];
   assert.equal(new Set(distinct).size, distinct.length, `Production, Dev, each PR, each app and each D1 class are isolated: ${distinct.join(' ')}`);
+  assert.notEqual(onDev({}, { app_name: 'b' }), onDev(), 'different apps without shared D1 keep separate Dev locks');
   assert.notEqual(promote({}, { ref: 'refs/heads/main' }), g(), 'a Dev promotion never takes the Production group, even from main');
 
   // private: a per-run group that never queues behind a deploy
