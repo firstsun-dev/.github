@@ -133,4 +133,4 @@ A PR Preview ledger is `<app>/preview/pr-<number>`.
 ## Pipeline self-tests
 
 `scripts/cf-preview/test.sh [static|unit|safety|full]` — three parallel suites, one `Pipeline Gate` (`.github/workflows/cf-worker-v2-ci.yml`).
-No GitHub-expression or scheduler emulation: GitHub's real behavior is proven by the canary on `cf-v2-scratch-caller` against the candidate SHA.
+Workflow policy is checked by evaluating a subset of GitHub's expression language per scenario, not by emulating the scheduler: GitHub's real behavior is proven by the canary on `cf-v2-scratch-caller` against the candidate SHA. How to write tests, and what callers must not re-test: [testing-standards.md](testing-standards.md).
