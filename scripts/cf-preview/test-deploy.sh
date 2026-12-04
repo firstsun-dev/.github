@@ -19,6 +19,7 @@ STUB
 cat > "$T/bin/wr" <<'STUB'
 #!/usr/bin/env bash
 echo "wr cwd=$(basename "$PWD") $*" >> "$STUB_LOG"
+jq -cn --arg cwd "$(basename "$PWD")" '{cwd: $cwd, argv: $ARGS.positional}' --args -- "$@" >> "$STUB_LOG.json"
 case "$1" in
   --version) echo 4.135.0;;
   preview) [ "${STUB_FAIL:-}" = 1 ] && exit 9
@@ -30,6 +31,13 @@ STUB
 chmod +x "$T/bin/pnpm" "$T/bin/wr"
 export PATH="$T/bin:$PATH" STUB_LOG="$T/log" TOOLS_DIR="$ROOT/actions/cf-preview" APP_DIR="$T/app" OUT_FILE="$T/out.json" WRANGLER="$T/bin/wr"
 fail=0; ok(){ echo "PASS: $1"; }; bad(){ echo "FAIL: $1"; fail=1; }
+# called <subcommand words> <jq filter>: some pinned-Wrangler call whose argv STARTS with those words satisfies the filter. Options are asserted as
+# name/value pairs, in any order: opt("--name") = the value after the option, flag("--json") = present.
+called() {
+  jq -es --arg sub "$1" "def opt(\$n): .argv as \$a | (\$a | index([\$n])) as \$i | if \$i == null then null else \$a[\$i + 1] end;
+    def flag(\$n): .argv | index([\$n]) != null;
+    (\$sub | split(\" \")) as \$w | any(.[]; (.argv[0:(\$w | length)] == \$w) and ($2))" "$STUB_LOG.json" >/dev/null
+}
 cat > "$T/app/wrangler.toml" <<'TOML'
 name = "blog"
 main = "src/index.ts"
@@ -45,16 +53,16 @@ ident() { export CFV2_REPOSITORY=o/r CFV2_APP=blog CFV2_TARGET="$1" CFV2_DRIVER=
   export GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=77 GITHUB_RUN_ATTEMPT=1 GITHUB_SHA=$TESTED; }
 B="$ROOT/actions/cf-preview/build.sh"; P="$ROOT/actions/cf-preview/publish.sh"
 # build <engine target> <stage dir>: runs the Build exactly as the unprivileged job does; no credentials in the environment.
-build() { rm -rf "$T/state" "$T/artifact"; : > "$STUB_LOG"; STATE_DIR="$T/state" ARTIFACT_DIR="$T/artifact" TARGET="$1" PREVIEW_NAME=pr-4 TARGET_URL="${CFV2_TARGET_URL-}" BUILD_CMD=true "$B" >/dev/null 2>"$T/build.err" || { [ -n "${DEBUG_TEST:-}" ] && cat "$T/build.err" >&2; return 1; }; }
+build() { rm -rf "$T/state" "$T/artifact"; : > "$STUB_LOG"; : > "$STUB_LOG.json"; STATE_DIR="$T/state" ARTIFACT_DIR="$T/artifact" TARGET="$1" PREVIEW_NAME=pr-4 TARGET_URL="${CFV2_TARGET_URL-}" BUILD_CMD=true "$B" >/dev/null 2>"$T/build.err" || { [ -n "${DEBUG_TEST:-}" ] && cat "$T/build.err" >&2; return 1; }; }
 # publish <engine target>: the privileged side: verify (audit config pointers like artifact-verify) then publish. Stdout is publish.sh's.
 pub() { mkdir -p "$T/state"; printf '%s' "$T/artifact/wrangler.json" > "$T/state/config.path"; printf source > "$T/state/config.mode"; sha256sum "$T/artifact/wrangler.json" | cut -d' ' -f1 > "$T/state/config.sha"
-  : > "$STUB_LOG"; STATE_DIR="$T/state" ARTIFACT_DIR="$T/artifact" TARGET="$1" WORKER_NAME="${WORKER_NAME-blog}" PREVIEW_NAME="${PREVIEW_NAME-pr-4}" EXPECTED_URL="${EXPECTED_URL-}" "$P" 2>"$T/pub.err"; }
+  : > "$STUB_LOG"; : > "$STUB_LOG.json"; STATE_DIR="$T/state" ARTIFACT_DIR="$T/artifact" TARGET="$1" WORKER_NAME="${WORKER_NAME-blog}" PREVIEW_NAME="${PREVIEW_NAME-pr-4}" EXPECTED_URL="${EXPECTED_URL-}" "$P" 2>"$T/pub.err"; }
 
 # ---- Build: artifact, no credentials, no remote ------------------------------------------------------------------------------------------------
 ident preview native-preview native-branch "$URL"
 build preview && [ -f "$T/artifact/manifest.json" ] && [ -f "$T/artifact/worker/index.js" ] && ok "build: packages an artifact (manifest, bundle)" || bad "build: packages an artifact"
 node -e 'const c=require(process.argv[1]);process.exit(c.no_bundle===true&&c.main==="worker/index.js"&&!("build" in c)?0:1)' "$T/artifact/wrangler.json" && ok "build: the build command is dropped, main -> bundle, no_bundle" || bad "build: packaged config is publish-ready"
-grep -q "^pnpm exec wrangler deploy --dry-run" "$STUB_LOG" && ! grep -q "^wr " "$STUB_LOG" && ok "build: bundles offline with the application's Wrangler; the pinned publisher is never called" || bad "build: only dry-run bundling"
+grep "^pnpm exec wrangler deploy " "$STUB_LOG" | grep -q -- " --dry-run" && ! grep -q "^wr " "$STUB_LOG" && ok "build: bundles offline with the application's Wrangler; the pinned publisher is never called" || bad "build: only dry-run bundling"
 (CLOUDFLARE_API_TOKEN=x build preview) && bad "build: refuses a Cloudflare token" || ok "build: refuses a Cloudflare token"
 (CLOUDFLARE_ACCOUNT_ID=x build preview) && bad "build: refuses an account id" || ok "build: refuses an account id"
 (STUB_BUNDLE_FAIL=1 build preview) && bad "build: a failed bundle fails the build" || ok "build: a failed bundle fails the build"
@@ -62,12 +70,12 @@ grep -q "^pnpm exec wrangler deploy --dry-run" "$STUB_LOG" && ! grep -q "^wr " "
 # ---- Publish (privileged): verified artifact only ---------------------------------------------------------------------------------------------
 ident preview native-preview native-branch "$URL"; build preview
 OUT="$(EXPECTED_URL=$URL pub preview)" && [ "$OUT" = "$(printf 'preview_mutated=true\nurl=%s' "$URL")" ] && ok "preview: publishes the artifact and reports the URL" || { bad "preview: publishes the artifact"; echo "$OUT"; cat "$T/pub.err"; }
-grep -q "^wr cwd=artifact preview --name pr-4 --worker-name blog --config $T/artifact/wrangler.json --json" "$STUB_LOG" && ok "preview: pinned Wrangler runs IN the artifact dir with the privileged side's name and host Worker" || { bad "preview: wrangler args"; cat "$STUB_LOG"; }
+called preview ".cwd == \"artifact\" and opt(\"--name\") == \"pr-4\" and opt(\"--worker-name\") == \"blog\" and opt(\"--config\") == \"$T/artifact/wrangler.json\" and flag(\"--json\")" && ok "preview: pinned Wrangler runs IN the artifact dir with the privileged side's name and host Worker" || { bad "preview: wrangler args"; cat "$STUB_LOG"; }
 # The Cloudflare version list shows a deployment by its message: a Native Preview (PR Preview and the stable Dev) must carry `[<short sha>] <first line of the commit message>` like Production does.
 GITHUB_SHA=abcdef0123456789abcdef0123456789abcdef01 COMMIT_MSG=$'feat: add the thing\nsecond line' EXPECTED_URL=$URL pub preview >/dev/null 2>&1
-grep -qF -- "--json --message [abcdef0] feat: add the thing" "$STUB_LOG" && ok "preview: the deployment carries [short sha] + commit subject (Cloudflare shows it)" || { bad "preview: the deployment message is missing"; cat "$STUB_LOG"; }
+called preview 'opt("--message") == "[abcdef0] feat: add the thing"' && ok "preview: the deployment carries [short sha] + commit subject (Cloudflare shows it)" || { bad "preview: the deployment message is missing"; cat "$STUB_LOG"; }
 GITHUB_SHA=abcdef0123456789abcdef0123456789abcdef01 COMMIT_MSG='' EXPECTED_URL=$URL pub preview >/dev/null 2>&1
-grep -qF -- "--message [abcdef0]" "$STUB_LOG" && ok "preview: without a commit subject the message is still the short sha" || bad "preview: the message must at least carry the short sha"
+called preview 'opt("--message") | test("^\\[abcdef0\\]\\s*$")' && ok "preview: without a commit subject the message is still the short sha" || bad "preview: the message must at least carry the short sha"
 ! grep -q "^pnpm" "$STUB_LOG" && ok "publish: never invokes the application's package manager" || bad "publish: invoked pnpm"
 EXPECTED_URL=$URL WORKER_NAME='' pub preview >/dev/null 2>&1 && bad "preview: host Worker is mandatory (never taken from the artifact)" || ok "preview: host Worker is mandatory (never taken from the artifact)"
 EXPECTED_URL=https://other.example.workers.dev pub preview >/dev/null 2>&1 && bad "preview: published URL must equal the URL the artifact was built for" || ok "preview: published URL must equal the URL the artifact was built for"
@@ -106,11 +114,11 @@ ident production worker production "https://app.example.com"; build prod
 OUT="$(APP_URL=https://app.example.com pub prod)" && printf '%s' "$OUT" | grep -qx 'version_id=new-2' && printf '%s' "$OUT" | grep -qx 'previous_version_id=prev-1' && ok "prod: uploads then deploys the artifact; records the previous version" || { bad "prod publish"; echo "$OUT"; cat "$T/pub.err"; }
 n_up=$(grep -n "versions upload" "$STUB_LOG" | head -1 | cut -d: -f1); n_dp=$(grep -n "versions deploy new-2@100" "$STUB_LOG" | head -1 | cut -d: -f1)
 [ -n "$n_up" ] && [ -n "$n_dp" ] && [ "$n_up" -lt "$n_dp" ] && ok "prod: upload happens before deploy" || bad "prod: upload before deploy"
-grep -q "versions upload --config $T/artifact/wrangler.json" "$STUB_LOG" && ok "prod: only the artifact config is published" || bad "prod: artifact config"
+called "versions upload" "opt(\"--config\") == \"$T/artifact/wrangler.json\"" && ok "prod: only the artifact config is published" || bad "prod: artifact config"
 
 # ---- dev worker: named environment is selected explicitly for a SOURCE config -------------------------------------------------------------------
 printf 'name = "blog"\nmain = "src/index.ts"\ncompatibility_date = "2025-01-01"\n[env.dev]\nname = "blog-dev"\n' > "$T/app/wrangler.toml"
 ident dev worker persistent-dev "https://dev.example.com"; DEV_WORKER=blog-dev DEV_ENV=dev build dev
-APP_URL=https://dev.example.com DEV_ENV=dev pub dev >/dev/null 2>&1 && grep -q "deploy --config $T/artifact/wrangler.json --env dev" "$STUB_LOG" && ok "dev: deploys the artifact with the audited named env" || { bad "dev publish"; cat "$STUB_LOG"; }
+APP_URL=https://dev.example.com DEV_ENV=dev pub dev >/dev/null 2>&1 && called deploy "opt(\"--config\") == \"$T/artifact/wrangler.json\" and opt(\"--env\") == \"dev\"" && ok "dev: deploys the artifact with the audited named env" || { bad "dev publish"; cat "$STUB_LOG"; }
 
 [ "$fail" = 0 ] && echo "ALL PASSED" || { echo "FAILURES"; exit 1; }

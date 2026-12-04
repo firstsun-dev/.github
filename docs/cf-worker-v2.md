@@ -60,7 +60,7 @@ with:
   An empty list is valid (an empty Test stage still yields a passing Gate). Commands run from `app_path`.
 * **Gate**: job `Gate` (appears as `<caller job> / CI / Gate`). Every expected job must `success`, every unexpected one must be `skipped`, the Plan must succeed;
   failure, cancellation, unexpected skip or a missing result is red. Make **the Gate of the CI call** the required check; the caller job id keeps it unique per app in a monorepo.
-* **Preview** (`preview_policy: pr`): one Native Preview `pr-<number>` per same-repo PR, delivering the PR head commit after CI passed. A Preview **never migrates a remote D1**
+* **Preview** (`preview_policy: pr`): one Native Preview `pr-<number>` per same-repo PR, built from and published as the tested merge candidate (`tested_sha` = `artifact_sha` = `deployed_sha`) after CI passed, while recording and stale-guarding the PR head commit (`source_sha`). A Preview **never migrates a remote D1**
   (`d1_migrations` is ignored for it); test SQL locally. URL = what Cloudflare publishes (`<name>-<worker>.<subdomain>.workers.dev`), never guessed.
 * **Dev**: a stable `dev` Native Preview, or (`dev_driver: worker`) a real `env.dev` Worker — required for Queue consumers / Cron triggers. Updated only by an approved manual promotion;
   protect the `<app>/dev` / `<app>/native-dev` GitHub Environment with required reviewers. Dev settings: `app_url_dev`, `build_env_dev`, `dev_build_cmd`, `dev_smoke_cmd`,
@@ -133,4 +133,4 @@ A PR Preview ledger is `<app>/preview/pr-<number>`.
 ## Pipeline self-tests
 
 `scripts/cf-preview/test.sh [static|unit|safety|full]` — three parallel suites, one `Pipeline Gate` (`.github/workflows/cf-worker-v2-ci.yml`).
-No GitHub-expression or scheduler emulation: GitHub's real behavior is proven by the canary on `cf-v2-scratch-caller` against the candidate SHA.
+Workflow policy is checked by evaluating a subset of GitHub's expression language per scenario, not by emulating the scheduler: GitHub's real behavior is proven by the canary on `cf-v2-scratch-caller` against the candidate SHA. How to write tests, and what callers must not re-test: [testing-standards.md](testing-standards.md).
