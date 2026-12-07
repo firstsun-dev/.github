@@ -189,7 +189,12 @@ class Mutations(unittest.TestCase):
             ("hardcoded gate output", CI, lambda d: d["jobs"]["gate"]["outputs"].update(validation="passed"), "must fail closed and NOT output validation=passed"),
             ("gate continue-on-error true", CI, lambda d: d["jobs"]["gate"]["steps"][-1].update({"continue-on-error": True}), "must not use continue-on-error"),
             ("gate conditional continue-on-error", CI, lambda d: d["jobs"]["gate"]["steps"][-1].update({"continue-on-error": "${{ github.event_name == 'pull_request' }}"}), "must not use continue-on-error"),
-            ("verify stage continue-on-error", CI, lambda d: d["jobs"]["verify"].update({"continue-on-error": True}), "stage job 'verify' must not use continue-on-error"),
+            ("verify stage continue-on-error", CI, lambda d: d["jobs"]["verify"].update({"continue-on-error": True}), "required job 'verify' must not use continue-on-error"),
+            ("verify step continue-on-error", CI, lambda d: d["jobs"]["verify"]["steps"][-1].update({"continue-on-error": True}), "required job 'verify' step .* must not use continue-on-error"),
+            ("e2e step conditional continue-on-error", CI, lambda d: d["jobs"]["e2e"]["steps"][-2].update({"continue-on-error": "${{ github.event_name == 'pull_request' }}"}), "required job 'e2e' step 'E2E tests' must not use continue-on-error"),
+            ("plan job continue-on-error", CI, lambda d: d["jobs"]["plan"].update({"continue-on-error": True}), "required job 'plan' must not use continue-on-error"),
+            ("plan step continue-on-error", CI, lambda d: d["jobs"]["plan"]["steps"][-1].update({"continue-on-error": True}), "required job 'plan' step 'plan' must not use continue-on-error"),
+            ("e2e failure mapped to success", CI, lambda d: d["jobs"]["gate"]["steps"][-1]["env"].update(E2E="${{ needs.e2e.result == 'failure' && 'success' || needs.e2e.result }}"), "when e2e failure"),
             ("ignored additional blocking job", CI, add_ignored_sec, "additional blocking job 'security' finished 'failure'"),
         ])
 
@@ -254,11 +259,17 @@ class Mutations(unittest.TestCase):
         ])
 
     def test_unsupported_expression_fails_closed(self):
-        t = self.tree()
-        t.edit(DELIVERY, lambda d: d["jobs"]["deploy"].update({"runs-on": "${{ hashFiles('x') }}"}))
-        rc, out = t.check()
-        self.assertEqual(rc, 1, out)
-        self.assertRegex(out, r"FAIL check_runners: could not be evaluated \(Unsupported")
+        for name, rel, fn, expected in [
+            ("unsupported function in runs-on", DELIVERY, lambda d: d["jobs"]["deploy"].update({"runs-on": "${{ hashFiles('x') }}"}), r"FAIL check_runners: could not be evaluated \(Unsupported"),
+            ("mixed-type 1 == '1' fails closed", V2, lambda d: d["jobs"]["migration"].update({"if": "always() && (1 == '1' || needs.ci.result == 'success')"}), r"FAIL check_gating: could not be evaluated \(Unsupported: mixed-type equality"),
+            ("mixed-type null == false fails closed", V2, lambda d: d["jobs"]["migration"].update({"if": "always() && (null == false || needs.ci.result == 'success')"}), r"FAIL check_gating: could not be evaluated \(Unsupported: mixed-type equality"),
+        ]:
+            with self.subTest(case=name):
+                t = self.tree()
+                t.edit(rel, fn)
+                rc, out = t.check()
+                self.assertEqual(rc, 1, out)
+                self.assertRegex(out, expected)
 
 
 if __name__ == "__main__":

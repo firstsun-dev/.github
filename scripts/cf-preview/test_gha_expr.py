@@ -25,7 +25,8 @@ class Semantics(unittest.TestCase):
         self.assertTrue(evaluate("'ABC' == 'abc'", {}))
         self.assertTrue(evaluate("inputs.flag == true", CTX))
         self.assertTrue(evaluate("null == ''", {}))
-        self.assertFalse(evaluate("null == false", {}))
+        self.assertFalse(evaluate("null == 'production'", {}))
+        self.assertFalse(evaluate("null == 'true'", {}))
 
     def test_and_or_return_operands(self):
         e = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || inputs.runner"
@@ -74,7 +75,11 @@ class Semantics(unittest.TestCase):
         for bad in ("${{ inputs.runner", "x-${{ 'a }}"):
             with self.assertRaises(Unsupported, msg=bad):
                 references(bad)
-        for e in ("hashFiles('x')", "github.*.name", "a ? b : c", "1 < 2", "contains('ab', 'a')", "startsWith('a', 'a')", "0x10", "inputs.runner ==", "(inputs.runner"):
+        for e in (
+            "hashFiles('x')", "github.*.name", "a ? b : c", "1 < 2", "contains('ab', 'a')", "startsWith('a', 'a')", "0x10",
+            "inputs.runner ==", "(inputs.runner",
+            "1 == '1'", "1 != '1'", "null == false", "null != false", "0 == ''", "null == 0", "null == '0'", "true == 'true'", "0 == false",
+        ):
             with self.assertRaises(Unsupported, msg=e):
                 evaluate(e, CTX)
 

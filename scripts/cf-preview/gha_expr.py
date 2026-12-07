@@ -3,7 +3,7 @@
 Scope (fail-closed — anything outside this subset raises Unsupported):
   * literals: 'strings' (with '' escapes), integers, true / false / null
   * context access: a.b.c, a['b'], a.b-c
-  * operators: ( ) ! == != && ||  (case-insensitive string equality, None == '', JS-like && / ||)
+  * operators: ( ) ! == != && ||  (case-insensitive string equality, null == '' / non-numeric string; other mixed-type equality raises Unsupported)
   * functions: fromJSON, toJSON, format, success, failure, cancelled, always
 Status functions read ctx['_status'] ('success' | 'failure' | 'cancelled' | 'skipped' or a set of active statuses);
 an `if:` without any status function gets GitHub's implicit `success() &&`.
@@ -155,14 +155,28 @@ def truthy(v):
     return v not in (None, False, "", 0)
 
 
+_NUM_STR = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$|^0[xX][0-9a-fA-F]+$")
+
+
 def _eq(a, b):
     if isinstance(a, str) and isinstance(b, str):
         return a.lower() == b.lower()
-    if (a is None and b in ("", None)) or (b is None and a in ("", None)):
+    if a is None and b is None:
         return True
     if type(a) is type(b):
         return a is b if isinstance(a, (dict, list)) else a == b
-    return False
+    if isinstance(a, (dict, list)) or isinstance(b, (dict, list)):
+        return False
+    if a is None or b is None:
+        other = b if a is None else a
+        if isinstance(other, str):
+            s = other.strip()
+            if s == "":
+                return True
+            if _NUM_STR.match(s):
+                raise Unsupported(f"mixed-type equality (null vs numeric string {other!r}) is not supported")
+            return False
+    raise Unsupported(f"mixed-type equality ({type(a).__name__} vs {type(b).__name__}) is not supported")
 
 
 def to_str(v):

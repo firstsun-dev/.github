@@ -278,11 +278,17 @@ def check_repo(root="."):
                 fail(f"{CI}: expected one job gated on needs.{plan_id}.outputs.{flag}, found {found}")
                 return
             stage_jobs[flag] = found[0]
-            if _const_continue_on_error(ci["jobs"][found[0]]) is not False:
-                fail(f"{CI}: stage job '{found[0]}' must not use continue-on-error")
 
         core_stages = {plan_id, stage_jobs["run_verify"], stage_jobs["run_test"], stage_jobs["run_e2e"]}
         required_needs = core_stages | {j for j, job in ci["jobs"].items() if j != gid and j not in core_stages and _const_continue_on_error(job) is not True and not _reaches(ci["jobs"], j, gid)}
+        for j in sorted(required_needs):
+            job = ci["jobs"][j]
+            if _const_continue_on_error(job) is not False:
+                fail(f"{CI}: required job '{j}' must not use continue-on-error (absent or constant false only)")
+            for st in steps_of(job):
+                if not is_upload(st) and _const_continue_on_error(st) is not False:
+                    label = st.get("name") or st.get("id") or st.get("uses") or "run"
+                    fail(f"{CI}: required job '{j}' step '{label}' must not use continue-on-error (absent or constant false only)")
         direct = set(needs_of(gate))
         if not required_needs <= direct:
             fail(f"{CI}: verdict job '{gid}' must need every required job directly (missing {sorted(required_needs - direct)})")
@@ -347,19 +353,23 @@ def check_repo(root="."):
         for desc, args in [
             ("all required checks succeeded", ("success", "success", "success", "success", "true", "true", "true")),
             ("optional stages skipped", ("success", "success", "skipped", "skipped", "true", "false", "false")),
+            ("optional e2e skipped", ("success", "success", "success", "skipped", "true", "true", "false")),
         ]:
             ok, val = run_gate(*args)
             if not ok or val != "passed":
                 fail(f"{CI}: verdict job '{gid}' must succeed and output validation=passed when {desc} (ok={ok}, validation={val!r})")
 
-        for desc, args in [
-            ("verify failed", ("success", "failure", "success", "skipped", "true", "true", "false")),
-            ("test cancelled", ("success", "success", "cancelled", "skipped", "true", "true", "false")),
-            ("e2e unexpectedly skipped", ("success", "success", "success", "skipped", "true", "true", "true")),
+        fail_cases = [
+            (f"{stage} {bad}", ("success", *(bad if i == idx else "success" for i in range(3)), "true", "true", "true"))
+            for idx, stage in enumerate(("verify", "test", "e2e"))
+            for bad in ("failure", "cancelled", "skipped")
+        ] + [
             ("unconfigured stage unexpectedly ran", ("success", "success", "success", "skipped", "true", "false", "false")),
             ("plan failed", ("failure", "skipped", "skipped", "skipped", "", "", "")),
+            ("plan cancelled", ("cancelled", "skipped", "skipped", "skipped", "", "", "")),
             ("plan missing", ("", "skipped", "skipped", "skipped", "", "", "")),
-        ]:
+        ]
+        for desc, args in fail_cases:
             ok, val = run_gate(*args)
             if ok or val == "passed":
                 fail(f"{CI}: verdict job '{gid}' must fail closed and NOT output validation=passed when {desc} (ok={ok}, validation={val!r})")
