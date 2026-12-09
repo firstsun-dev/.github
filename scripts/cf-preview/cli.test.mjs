@@ -5,11 +5,13 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { targetDescriptor } from '../../actions/cf-preview/delivery.mjs';
+import { runLockGroup, targetDescriptor } from '../../actions/cf-preview/delivery.mjs';
 
 const CLI = new URL('../../actions/cf-preview/cli.mjs', import.meta.url).pathname;
 const run = (args, env = {}) => spawnSync('node', [CLI, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
 const RECORD = /^[A-Za-z_][\w.-]*=.*$/;
+// the `group` a Plan prints is the canonical lock identity of its own inputs (its relations are tested in delivery.test.mjs)
+const lock = (inputs, o) => runLockGroup({ inputs, runId: '9', ...o });
 const records = (out) => out.split('\n').filter(Boolean);
 
 const PROD = { target: 'production', driver: 'worker' };
@@ -24,7 +26,8 @@ test('plan: a main push plans ONE Production delivery; a feature push plans none
   assert.equal(main.status, 0, main.stderr);
   for (const line of records(main.stdout)) assert.match(line, RECORD);
   const m = out2obj(main.stdout);
-  assert.deepEqual([m.has_delivery, m.target, m.driver, m.group, m.has_migrations], ['true', 'production', 'worker', 'cfv2-prod-app', 'false']);
+  assert.deepEqual([m.has_delivery, m.target, m.driver, m.has_migrations], ['true', 'production', 'worker', 'false']);
+  assert.equal(m.group, lock(inputs, { event: 'push', ref: 'refs/heads/main' }));
   assert.equal(JSON.parse(m.descriptor).environment, 'app/prod');
   const feat = out2obj(planCli(['--event', 'push', '--ref', 'refs/heads/feat/x'], { INPUTS_JSON: JSON.stringify(inputs) }).stdout);
   assert.deepEqual([feat.has_delivery, feat.target, feat.descriptor], ['false', '', '']);
@@ -33,7 +36,11 @@ test('plan: a main push plans ONE Production delivery; a feature push plans none
 test('plan: a same-repo PR plans the Preview, which never migrates (d1_migrations is switched off in the effective inputs); a fork PR plans nothing', () => {
   const inputs = { app_name: 'app', preview_policy: 'pr', d1_migrations: true };
   const pr = out2obj(planCli(['--event', 'pull_request', '--ref', 'refs/pull/4/merge', '--pr-action', 'synchronize', '--pr-number', '4'], { INPUTS_JSON: JSON.stringify(inputs) }).stdout);
-  assert.deepEqual([pr.target, pr.driver, pr.has_migrations, pr.group], ['preview', 'native-preview', 'false', 'cfv2-app-pr-4']);
+  assert.deepEqual([pr.target, pr.driver, pr.has_migrations], ['preview', 'native-preview', 'false']);
+  const prEvent = { event: 'pull_request', ref: 'refs/pull/4/merge', prAction: 'synchronize', prNumber: '4' };
+  assert.equal(pr.group, lock(inputs, prEvent));
+  assert.notEqual(pr.group, lock(inputs, { ...prEvent, prNumber: '5' }), 'each PR has its own group');
+  assert.notEqual(pr.group, lock(inputs, { event: 'push', ref: 'refs/heads/main' }), 'a Preview never takes the Production group');
   assert.equal(JSON.parse(pr.inputs_json).d1_migrations, false);
   const fork = out2obj(planCli(['--event', 'pull_request', '--ref', 'refs/pull/4/merge', '--fork', 'true', '--pr-number', '4'], { INPUTS_JSON: JSON.stringify(inputs) }).stdout);
   assert.equal(fork.has_delivery, 'false');
@@ -57,7 +64,9 @@ test('plan: a manual Dev promotion from the approved ref plans Dev with the conf
   const r = planCli(['--event', 'workflow_dispatch', '--ref', 'refs/heads/main'], { INPUTS_JSON: JSON.stringify(inputs) });
   assert.equal(r.status, 0, r.stderr);
   const o = out2obj(r.stdout);
-  assert.deepEqual([o.target, o.driver, o.group, JSON.parse(o.descriptor).environment], ['dev', 'native-preview', 'cfv2-shared-dev-app', 'app/native-dev']);
+  assert.deepEqual([o.target, o.driver, JSON.parse(o.descriptor).environment], ['dev', 'native-preview', 'app/native-dev']);
+  assert.equal(o.group, lock(inputs, { event: 'workflow_dispatch', ref: 'refs/heads/main' }));
+  assert.notEqual(o.group, lock({ ...inputs, dispatch_target: '' }, { event: 'push', ref: 'refs/heads/main' }), 'a Dev promotion never takes the Production group');
 });
 
 test('plan: a valid verify hand-off restores the SAME descriptor with phase verify; a tampered D1 is rejected', () => {

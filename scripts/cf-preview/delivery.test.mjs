@@ -205,11 +205,18 @@ const D = (delivery, o = {}) => targetDescriptor({ delivery, app: 'app', runId: 
 test('descriptor: derived once from target x driver - engine class, slot, Environment, concurrency groups', () => {
   const p = D(PROD);
   assert.deepEqual([p.target, p.driver, p.slot, p.engine_target, p.environment], ['production', 'worker', 'production', 'prod', 'app/prod']);
-  assert.equal(p.deploy_group, 'cfv2-leg-42-production');
-  assert.equal(p.rollback_group, 'cfv2-leg-42-production-rollback');
   const w = D(DEV_W, { lockScope: 'shared' });
-  assert.equal(w.deploy_group, 'cfv2-dev-o/r-shared', 'Dev Worker keeps the shared-D1 group');
-  assert.equal(w.rollback_group, w.deploy_group);
+  // concurrency as relations (the exact format is validateDescriptor's trust-boundary rule, tested below)
+  assert.notEqual(p.rollback_group, p.deploy_group, 'Production: a rollback does not queue on its own deploy group');
+  assert.equal(w.rollback_group, w.deploy_group, 'Dev Worker: one lock for deploy and rollback');
+  assert.equal(D(DEV_W, { lockScope: 'shared', app: 'other', runId: '43' }).deploy_group, w.deploy_group, 'apps sharing a D1 serialize on the Dev Worker, across runs');
+  assert.equal(D(DEV_W, { runId: '43' }).deploy_group, D(DEV_W).deploy_group, 'one Dev Worker, one lock across runs');
+  assert.notEqual(D(DEV_W, { app: 'other' }).deploy_group, D(DEV_W).deploy_group, 'unrelated Dev Workers are independent');
+  assert.notEqual(D(DEV_W, { lockScope: 'else' }).deploy_group, w.deploy_group, 'another D1, another lock');
+  assert.notEqual(D(DEV_W, { lockScope: 'shared', repo: 'o/other' }).deploy_group, w.deploy_group, 'locks are per repository');
+  const legs = [p, w, D(PREV), D(DEV_N)];
+  assert.equal(new Set(legs.flatMap((x) => [x.deploy_group, x.rollback_group])).size, 7, 'production, dev and preview never share a group');
+  for (const d of [PROD, PREV, DEV_N]) assert.notEqual(D(d, { runId: '43' }).deploy_group, D(d).deploy_group, 'uncontended per run: the run-level group serialises shared state');
   assert.equal(D(DEV_N).environment, 'app/native-dev');
   assert.equal(D(PREV).engine_target, 'preview');
 });
@@ -289,29 +296,53 @@ test('migration used: a verified no-pending precheck authorizes only for the exa
 
 // ---- lock identity ---------------------------------------------------------------------------------------------------------
 const LI = { app_name: 'app', d1_migrations: false, preview_policy: 'pr', dev_driver: 'native-preview', approved_dev_ref: 'refs/heads/main' };
-test('lock identity: the run-level group follows the resource', () => {
-  const g = (o, i = {}) => runLockGroup({ event: 'push', ref: 'refs/heads/main', inputs: { ...LI, ...i }, runId: '9', ...o });
-  assert.equal(g({}), 'cfv2-prod-app');
-  assert.equal(g({}, { d1_lock_scope: 'shared' }), 'cfv2-prod-shared');
-  assert.equal(g({ event: 'workflow_dispatch' }, { dispatch_target: 'dev' }), 'cfv2-shared-dev-app', 'a Dev promotion never takes the Production group, even from main');
-  assert.equal(g({ event: 'workflow_dispatch' }, { dispatch_target: 'dev', d1_migrations: true, d1_lock_scope: 's' }), 'cfv2-nonprod-d1-s');
-  assert.equal(g({ event: 'pull_request', ref: 'refs/pull/5/merge', prNumber: '5' }, { dev_on_pr: false }), 'cfv2-app-pr-5', 'a Preview caller (dev_on_pr false)');
-  assert.equal(g({ event: 'pull_request', ref: 'refs/pull/5/merge', prNumber: '5', isFork: true }, { dev_on_pr: false }), 'cfv2-run-9', 'fork PR: private group');
-  assert.equal(g({ event: 'pull_request', ref: 'refs/pull/5/merge', prNumber: '5', isFork: true }), 'cfv2-run-9', 'fork PR: private group even with dev_on_pr on');
-  assert.equal(g({ event: 'pull_request', ref: 'refs/pull/5/merge', prNumber: '5' }, { preview_policy: 'none', dev_on_pr: false }), 'cfv2-run-9');
-  assert.equal(g({ ref: 'refs/heads/feat/x' }), 'cfv2-run-9', 'feature push: private group');
-  // dev_on_pr: a same-repo PR takes the SAME shared-Dev group as a manual promotion (one Dev, one queue); fork / closed / off keep a private group.
-  const dp = (o = {}, i = {}) => g({ event: 'pull_request', ref: 'refs/pull/5/merge', prNumber: '5', prAction: 'synchronize', ...o }, { preview_policy: 'none', dev_on_pr: true, ...i });
-  assert.equal(dp(), 'cfv2-shared-dev-app');
-  assert.equal(dp({}, { d1_migrations: true, d1_lock_scope: 's' }), 'cfv2-nonprod-d1-s', 'the shared-D1 Dev lock, identical to the manual promotion');
-  assert.equal(dp({ isFork: true }), 'cfv2-run-9');
-  assert.equal(dp({ prAction: 'closed' }), 'cfv2-run-9');
-  assert.equal(dp({}, { dev_on_pr: false }), 'cfv2-run-9');
-  assert.equal(dp({}, { dev_on_pr: undefined }), 'cfv2-shared-dev-app', 'default ON when the input is absent');
-  assert.equal(dp({}, { preview_policy: 'pr' }), 'cfv2-shared-dev-app', 'the Dev wins over a per-PR Preview group');
-  assert.equal(dp({}, { preview_policy: 'pr', dev_on_pr: false }), 'cfv2-app-pr-5', 'opt-out keeps the Preview group');
-  assert.equal(dp({}, { dev_driver: 'none' }), 'cfv2-run-9');
-  assert.equal(g({ event: 'merge_group', ref: 'refs/heads/gh-readonly-queue/main/x' }), 'cfv2-run-9');
+test('lock identity: runs that touch one resource serialize, everything else is isolated', () => {
+  // Relations, not strings: the exact text equals the workflow's `concurrency.group` expression, which check-workflows.py proves.
+  const g = (o = {}, i = {}) => runLockGroup({ event: 'push', ref: 'refs/heads/main', inputs: { ...LI, ...i }, runId: '9', ...o });
+  const pr = (o = {}, i = {}) => g({ event: 'pull_request', ref: 'refs/pull/5/merge', prNumber: '5', prAction: 'synchronize', ...o }, i);
+  const preview = (o = {}, i = {}) => pr(o, { dev_on_pr: false, ...i });
+  const onDev = (o = {}, i = {}) => pr(o, { preview_policy: 'none', dev_on_pr: true, ...i });
+  const promote = (i = {}, o = {}) => g({ event: 'workflow_dispatch', ...o }, { dispatch_target: 'dev', ...i });
+  const D1 = { d1_migrations: true, d1_lock_scope: 's' };
+
+  // serialize: the same group
+  assert.equal(g({ runId: '10' }), g(), 'one Production app, across runs');
+  assert.equal(g({}, { app_name: 'b', d1_lock_scope: 's' }), g({}, { d1_lock_scope: 's' }), 'one Production D1, across apps');
+  assert.equal(onDev(), promote(), 'a dev_on_pr PR queues with a manual Dev promotion: one Dev, one queue');
+  assert.equal(onDev({}, D1), promote(D1), 'the same shared-D1 Dev lock');
+  assert.equal(onDev({ prNumber: '6', runId: '10' }), onDev(), 'all PRs share the one Dev');
+  assert.equal(promote({ ...D1, app_name: 'b' }), promote(D1), 'one non-Production D1, across apps');
+  assert.equal(onDev({}, { dev_on_pr: undefined }), promote(), 'dev_on_pr is ON when the input is absent');
+  assert.equal(onDev({}, { preview_policy: 'pr' }), promote(), 'the Dev wins over a per-PR Preview group');
+  assert.equal(preview({ runId: '10' }), preview(), 'one PR Preview, across runs');
+  assert.equal(pr({}, { preview_policy: 'pr', dev_on_pr: false }), preview(), 'opt-out keeps the Preview group');
+
+  assert.equal(onDev({}, { dev_driver: 'worker' }), promote({ dev_driver: 'worker' }), 'worker Dev driver shares Dev lock between PR and dispatch');
+  assert.equal(onDev({}, { ...D1, dev_driver: 'worker' }), promote({ ...D1, dev_driver: 'worker' }), 'worker Dev driver shares nonprod D1 lock');
+
+  // isolate: different groups
+  const distinct = [g(), promote(), preview(), preview({ prNumber: '6' }), preview({}, { app_name: 'b' }), g({}, { app_name: 'b' }), promote({ app_name: 'b' }), g({}, D1), promote(D1)];
+  assert.equal(new Set(distinct).size, distinct.length, `Production, Dev, each PR, each app and each D1 class are isolated: ${distinct.join(' ')}`);
+  assert.notEqual(onDev({}, { app_name: 'b' }), onDev(), 'different apps without shared D1 keep separate Dev locks');
+  assert.notEqual(promote({}, { ref: 'refs/heads/main' }), g(), 'a Dev promotion never takes the Production group, even from main');
+
+  // private: a per-run group that never queues behind a deploy
+  const isPrivate = (why, f) => {
+    assert.notEqual(f({ runId: '9' }), f({ runId: '10' }), `${why}: private per run`);
+    assert.ok(![g(), promote(), preview()].includes(f({ runId: '9' })), `${why}: never a shared group`);
+  };
+  isPrivate('fork PR', (o) => preview({ isFork: true, ...o }));
+  isPrivate('fork PR with dev_on_pr on', (o) => pr({ isFork: true, ...o }));
+  isPrivate('fork PR of a Dev caller', (o) => onDev({ isFork: true, ...o }));
+  isPrivate('PR without Preview or Dev', (o) => preview(o, { preview_policy: 'none' }));
+  isPrivate('feature push', (o) => g({ ref: 'refs/heads/feat/x', ...o }));
+  isPrivate('closed PR of a Dev caller', (o) => onDev({ prAction: 'closed', ...o }));
+  isPrivate('dev_on_pr off', (o) => onDev(o, { dev_on_pr: false }));
+  isPrivate('dev_driver none', (o) => onDev(o, { dev_driver: 'none' }));
+  isPrivate('merge queue', (o) => g({ event: 'merge_group', ref: 'refs/heads/gh-readonly-queue/main/x', ...o }));
+
+  // public contract: `cfv2-` is reserved for the engine (a caller reusing it would deadlock against the callee)
+  for (const x of [...distinct, preview({ isFork: true })]) assert.match(x, /^cfv2-/);
 });
 
 // ---- deferred verify (pipeline_phase=verify) ------------------------------------------------------------------------------

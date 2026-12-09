@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pipeline self-tests: three independent suites that run in parallel, one verdict. Verbose output goes to $LOGDIR, only summaries print.
-#   test.sh static   actionlint (when installed), shellcheck, workflow / action structure (check-workflows.py)
+#   test.sh static   actionlint (when installed), shellcheck, workflow / action contracts (check-workflows.py) and their mutation tests
+#                    (needs python3 + pyyaml, node and `npm ci` in actions/cf-preview)
 #   test.sh unit     pure logic: task parsing, event routing, stage selection, target planning, descriptor, gate verdicts, CLI contract
 #   test.sh safety   provider-side-effect-free engine scenarios (stub wrangler / gh / curl): audit, build-before-publish, migration, smoke, ledger
 #   test.sh full     all three, in parallel (the default; this is what the `Pipeline Gate` job aggregates job by job)
@@ -21,6 +22,7 @@ run() { # run <label> <cmd...> : one line verdict, tail of the log on failure
 static() {
   local rc=0
   run "workflow structure" python3 scripts/cf-preview/check-workflows.py || rc=1
+  run "workflow policy tests" env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/cf-preview -p 'test_*.py' || rc=1
   if command -v shellcheck >/dev/null 2>&1; then
     run "shellcheck scripts" shellcheck -x -S warning -P SCRIPTDIR actions/cf-preview/*.sh scripts/cf-preview/*.sh || rc=1
     run "shellcheck actions" python3 scripts/cf-preview/shellcheck-actions.py || rc=1

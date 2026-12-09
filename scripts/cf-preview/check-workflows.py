@@ -1,265 +1,938 @@
 #!/usr/bin/env python3
-"""Static structure checks that actionlint cannot make for this repository's reusable-workflow pipeline (no GitHub expression evaluation).
- 1. every `uses: $/<path>` is static, has no @ref and exists in this repository (actionlint does not know the self-repository syntax);
- 2. every `with:` key of an internal reusable-workflow call is a declared input of the callee, and every required input is passed;
- 3. every `inputs.X` / `needs.J` / `needs.J.outputs.O` / `jobs.J.outputs.O` reference resolves (declared input / existing job / declared output);
- 4. fail-closed gates: a job named Gate runs under `always()` and `needs` EVERY other job of its workflow;
- 5. the retired fixed-category inputs and the four-kind vocabulary do not exist in any workflow."""
+"""Contract checks of this repository's reusable-workflow pipeline that actionlint cannot make.
+
+    usage: check-workflows.py [repository root]      (default: the current directory)
+
+Evaluates behaviour (stage, outputs, engine subcommands, `if:` / `runs-on:` / `env:` / `with:` / concurrency) rather than
+wording or formatting. Relies on `actionlint` for workflow syntax, `inputs.*`, `needs:`, and non-`uses:` output refs, and
+on `gha_expr.py` (minimal fail-closed subset) for expression evaluation. See docs/testing-standards.md.
+"""
 import glob
+import json
 import os
 import re
+import subprocess
 import sys
+import tempfile
+import traceback
+from pathlib import Path
 
 import yaml
 
-errors = []
-WF = {p: yaml.safe_load(open(p)) for p in sorted(glob.glob(".github/workflows/_cf-worker-*.yml") + glob.glob(".github/workflows/_mcp-*.yml")) if not p.endswith("_cf-worker-preview-gc.yml")}
-call = lambda d: d[True]["workflow_call"]  # noqa: E731  (PyYAML parses the key `on` as True)
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from gha_expr import condition, expressions, references, render  # noqa: E402
 
-for path, d in WF.items():
-    declared = set(call(d).get("inputs", {}))
-    jobs = d["jobs"]
-    text = "\n".join(re.sub(r"(^|\s)#.*", "", l) for l in open(path).read().split("\n"))  # comments are not code
-    for ref in re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*(\$/\S+)\s*$", text):
-        if "@" in ref:
-            errors.append(f"{path}: '{ref}' must not carry a ref")
-        target = ref[2:]
-        if not os.path.exists(target) and not os.path.exists(f"{target}/action.yml"):
-            errors.append(f"{path}: '{ref}' does not exist in this repository")
-    for name in set(re.findall(r"(?<![\w.])inputs\.([A-Za-z_][\w]*)", text)):
-        if name not in declared:
-            errors.append(f"{path}: inputs.{name} is not a declared workflow_call input")
-    for jid, job in jobs.items():
-        for n in (job.get("needs") or []) if isinstance(job.get("needs"), list) else [job.get("needs")] if job.get("needs") else []:
-            if n not in jobs:
-                errors.append(f"{path}: job '{jid}' needs unknown job '{n}'")
-        callee = job.get("uses", "")
-        if callee.startswith("$/"):
-            cpath = callee[2:]
-            cin = call(yaml.safe_load(open(cpath)))
-            cdecl = cin.get("inputs", {})
-            for k in job.get("with", {}):
-                if k not in cdecl:
-                    errors.append(f"{path}: job '{jid}' passes '{k}' which {cpath} does not declare")
-            for k, v in cdecl.items():
-                if v.get("required") and k not in job.get("with", {}):
-                    errors.append(f"{path}: job '{jid}' does not pass required input '{k}' of {cpath}")
-            for k in job.get("secrets", {}) if isinstance(job.get("secrets"), dict) else []:
-                if k not in cin.get("secrets", {}):
-                    errors.append(f"{path}: job '{jid}' passes secret '{k}' which {cpath} does not declare")
-    # outputs referenced through needs.<job>.outputs.<name> / jobs.<job>.outputs.<name>
-    for scope, j, o in re.findall(r"\b(needs|jobs)\.([\w-]+)\.outputs\.([\w-]+)", text):
-        if j not in jobs:
-            continue
-        job = jobs[j]
-        if "uses" in job:
-            outs = call(yaml.safe_load(open(job["uses"][2:]))).get("outputs", {}) if job["uses"].startswith("$/") else None
-        else:
-            outs = job.get("outputs", {})
-        if outs is not None and o not in outs:
-            errors.append(f"{path}: {scope}.{j}.outputs.{o} is not an output of job '{j}'")
-    # fail-closed aggregators
-    for jid, job in jobs.items():
-        if job.get("name") == "Gate":
-            if "always()" not in str(job.get("if", "")):
-                errors.append(f"{path}: Gate job '{jid}' must run under always()")
-            others = {k for k in jobs if k != jid}
-            if set(job.get("needs", [])) != others:
-                errors.append(f"{path}: Gate job '{jid}' must need every other job (missing {sorted(others - set(job.get('needs', [])))}, extra {sorted(set(job.get('needs', [])) - others)})")
-    # retired vocabulary
-    for bad in ("lint_cmd", "typecheck_cmd", "test_unit_cmd", "test_integration_cmd", "deployment_strategy", "preview_on_branch_push", "shared_dev_on_branch_push",
-                "shared_dev_native_preview_on_branch_push", "persistent_dev_ref", "native_dev_url", "native-branch", "persistent-dev"):
-        if re.search(rf"\b{re.escape(bad)}\b", text):
-            errors.append(f"{path}: retired symbol '{bad}'")
+YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+V2 = ".github/workflows/_cf-worker-v2.yml"
+CI = ".github/workflows/_cf-worker-ci.yml"
+DELIVERY = ".github/workflows/_cf-worker-delivery.yml"
+MCP = ".github/workflows/_mcp-post-deploy.yml"
+ACTION = "actions/cf-deploy/action.yml"
+STAGES_JS = "actions/cf-preview/stages.mjs"
+SHA, HEAD_SHA = "1" * 40, "2" * 40
+REPO, FORK_REPO = "o/r", "fork/r"
+TARGETS = ("preview", "production", "dev")
+ENGINE_TARGET = {"preview": "preview", "production": "prod", "dev": "dev"}
+SMOKE_SECRETS = ("SMOKE_USERNAME", "SMOKE_PASSWORD", "PREVIEW_SECRETS")
+BUILD_FORBIDDEN_ENV = re.compile(r"(CLOUDFLARE_|GH_TOKEN|GITHUB_TOKEN|PREVIEW_SECRETS|SMOKE_|CF_ACCESS|KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|COOKIE|SESSION|PRIVATE|PROBE_HEADERS)", re.I)
 
-# ---- credential boundary (G1 review P0): the job that runs application build code holds no credential; credential-bearing jobs run no application build ----
-pub = WF[".github/workflows/_cf-worker-v2.yml"]["jobs"]
-dlv = WF[".github/workflows/_cf-worker-delivery.yml"]["jobs"]
-if "build" in pub:
-    errors.append("the artifact Build job is gone: Deploy builds locally (no Actions artifact)")
-CRED = re.compile(r"CLOUDFLARE|GH_TOKEN|GITHUB_TOKEN|secrets\.(?!SMOKE)|github\.token")
-for wf, jid in ((pub, "migration"), (dlv, "deploy")):
-    job = wf[jid]
-    if job.get("env") and CRED.search(yaml.dump(job["env"])):
-        errors.append(f"{jid}: credentials must be STEP-level env, never job-level env")
-    if "artifact" in yaml.dump(job).replace("artifact_dir", "").replace("cfv2-artifact", "").replace("artifact-verify", ""):
-        errors.append(f"{jid}: must not use GitHub Actions artifacts")
-    steps = job.get("steps", [])
-    if jid == "deploy" and not any((st.get("with") or {}).get("stage") == "build" for st in steps):
-        errors.append("deploy: has no stage build step")
-    if jid == "migration" and any((st.get("with") or {}).get("stage") == "build" for st in steps):
-        errors.append("migration: must not build (the Deploy job builds the one copy)")
-    for i, st in enumerate(steps):
-        stage = (st.get("with") or {}).get("stage")
-        if CRED.search(yaml.dump(st)) and stage not in ("precheck", "migrate", "publish"):
-            errors.append(f"{jid} step {i} ({st.get('name') or st.get('id')}): credentials may only reach the precheck / migrate / publish steps, never the checkout, the build or any other step")
-        if stage == "build" and "env" in st:
-            errors.append(f"{jid}: the build step must have no env")
-    stages = [(st.get("with") or {}).get("stage") for st in steps if (st.get("with") or {}).get("stage")]
-    if stages != (["precheck", "migrate"] if jid == "migration" else ["build", "publish"]):
-        errors.append(f"{jid}: unexpected stage order {stages}")
-    if "environment" not in job:
-        errors.append(f"{jid}: must run in the target's GitHub Environment")
-_ro = str(dlv["deploy"].get("runs-on", ""))
-if not ("ubuntu-24.04" in _ro and "head.repo.full_name != github.repository" in _ro and "inputs.runner" in _ro):
-    errors.append("deploy builds PR code: runs-on must be hosted ubuntu-24.04 for a fork pull request, otherwise the caller's ephemeral inputs.runner")
-for jid in ("migration", "delivery"):
-    need = set(pub[jid].get("needs", []))
-    if "ci" not in need:
-        errors.append(f"public job '{jid}' must need ci (the CI Gate)")
-    if "validation" not in str(pub[jid].get("if", "")):
-        errors.append(f"public job '{jid}' must be conditioned on the CI Gate verdict")
-for jid, job in dlv.items():
-    for st in job.get("steps", []):
-        w = st.get("with", {}) or {}
-        blob = yaml.dump(st)
-        if jid in ("deploy", "rollback") and ("pnpm" in blob or "actions/setup" in blob and "$/" in blob):
-            errors.append(f"credential-bearing delivery job '{jid}' must not install application dependencies")
-act = yaml.safe_load(open("actions/cf-deploy/action.yml"))["runs"]["steps"]
-for st in act:
-    cond = str(st.get("if", ""))
-    if str(st.get("uses", "")).startswith("$/actions/setup") and ("'publish'" in cond or "'migrate'" in cond or "'precheck'" in cond):
-        errors.append("the engine must not install application dependencies in the migrate / publish / precheck stages")
-    if "engine.sh\" build" in str(st.get("run", "")) and "inputs.stage == 'build'" not in cond:
-        errors.append("the build phase must be limited to stage build")
-for st in act:
-    n = str(st.get("name", "")); cond = str(st.get("if", ""))
-    if n.startswith("Stale-SHA guard (start)") and ("'build'" in cond or "!= 'verify'" in cond):
-        errors.append("the stale guard needs a GitHub token: it must run only for precheck / migrate / publish, never the token-less build")
-    if n == "Setup dependencies" and "'rollback'" in cond:
-        errors.append("the credential-bearing rollback must not install application dependencies")
-for jid in ("smoke", "rollback", "deploy"):
-    for st in dlv[jid].get("steps", []):
-        if str(st.get("uses", "")).startswith("actions/checkout") and "head.sha" in str(st.get("with", {})):
-            errors.append(f"delivery job '{jid}' must check out the tested merge candidate (github.sha), not the PR head")
-names = [str(st.get("name", "")) for st in act]
-iv = next((i for i, n in enumerate(names) if n.startswith("Verify the artifact")), -1)
-ip = next((i for i, n in enumerate(names) if n.startswith("Prepare")), -1)
-if iv < 0 or ip < 0 or iv > ip:
-    errors.append("the artifact must be verified BEFORE Prepare (the ledger entry is the first remote effect)")
-if "ubuntu-24.04" not in open(".github/workflows/_cf-worker-ci.yml").read():
-    errors.append("the CI workflow must pin fork pull requests to the approved hosted runner")
-if re.search(r"fork_runner", open(".github/workflows/_cf-worker-v2.yml").read()):
-    errors.append("fork_runner is a caller-supplied runner label and must not exist")
 
-# ---- Preview Smoke boundary (G1 review P0): PR-controlled smoke code runs ONLY in a job without any secret; the credential-bearing Smoke job never runs it ----
-asmk = dlv.get("app-smoke")
-if not asmk:
-    errors.append("delivery workflow has no credential-free `app-smoke` job")
-else:
-    atext = yaml.dump(asmk)
-    for bad in ("secrets.", "GH_TOKEN", "github.token", "CLOUDFLARE", "SMOKE_USERNAME", "SMOKE_PASSWORD", "PREVIEW_SECRETS", "deployments", "pull-requests"):
-        if bad in atext:
-            errors.append(f"app-smoke job must not reference '{bad}'")
-    if "environment" in asmk:
-        errors.append("app-smoke job must not use a deployment environment")
-    if asmk.get("permissions") != {"contents": "read"}:
-        errors.append("app-smoke job permissions must be exactly {contents: read}")
-    _rs = str(asmk.get("runs-on", ""))
-    if not ("ubuntu-24.04" in _rs and "head.repo.full_name != github.repository" in _rs and "inputs.runner" in _rs):
-        errors.append("app-smoke job runs-on must be: hosted ubuntu-24.04 for a fork pull request (head.repo.full_name != github.repository), otherwise inputs.runner (an EPHEMERAL pool)")
-    if "'preview'" not in str(asmk.get("if", "")):
-        errors.append("app-smoke job must be limited to the Preview target")
-sm = dlv["smoke"]
-if "app-smoke" not in (sm.get("needs") or []):
-    errors.append("the Smoke job must need app-smoke (it requires its result)")
-for st in sm.get("steps", []):
-    blob = yaml.dump(st)
-    if str(st.get("uses", "")).startswith("actions/checkout") and "!= 'preview'" not in str(st.get("if", "")):
-        errors.append("the Smoke job must not check out a Preview's PR code")
-    if "PREVIEW_SECRETS" in blob:
-        errors.append("the Smoke job must not receive PREVIEW_SECRETS")
-    if "SMOKE_USERNAME" in blob and "!= 'preview'" not in blob:
-        errors.append("the Smoke job must not pass smoke credentials for a Preview")
-for st in act:
-    cond = str(st.get("if", ""))
-    if str(st.get("uses", "")).startswith("$/actions/setup") and "'verify'" in cond and "!= 'preview'" not in cond:
-        errors.append("the credential-bearing verify stage must not install a Preview's dependencies")
-rb = dlv["rollback"]
-if "== 'production'" not in str(rb.get("if", "")) or any(str(st.get("uses", "")).startswith("$/actions/setup") for st in rb.get("steps", [])):
-    errors.append("the rollback job is Production only and runs no application setup (Preview / Dev are fixed forward)")
-# ---- sensitive smoke configuration contract: the SMOKE_ENV secret (never a public input, never inputs_json) reaches ONLY the trusted Smoke / Rollback jobs ----
-v2 = WF[".github/workflows/_cf-worker-v2.yml"]
-if "smoke_env" in call(v2).get("inputs", {}) or "smoke_vars" not in call(v2).get("inputs", {}):
-    errors.append("_cf-worker-v2.yml: `smoke_env` must not be a (public) workflow input; the non-sensitive `smoke_vars` input replaces it")
-if "SMOKE_ENV" not in (call(v2).get("secrets") or {}) or "SMOKE_ENV" not in (call(WF[".github/workflows/_cf-worker-delivery.yml"]).get("secrets") or {}):
-    errors.append("the SMOKE_ENV secret must be declared by the v2 and delivery workflows")
-for path, d in WF.items():
-    for jn, job in d["jobs"].items():
-        uses_it = "secrets.SMOKE_ENV" in str(job)
-        in_delivery = path.endswith("_cf-worker-delivery.yml")
-        if uses_it and not ((in_delivery and jn in ("smoke", "rollback")) or (path.endswith("_cf-worker-v2.yml") and jn == "delivery")):
-            errors.append(f"{path}: job '{jn}' must not receive the SMOKE_ENV secret (only the trusted Smoke / Rollback jobs do)")
-        if jn == "app-smoke" and in_delivery and re.search(r"secrets\.|smoke_env|smoke_username|smoke_password|preview_secrets", str(job)):
-            errors.append("the app-smoke job (PR-controlled code) must not reference any secret or smoke credential")
-    for ln in open(path).read().split("\n"):
-        if re.search(r"smoke_env\s*:\s*\$\{\{\s*(inputs|toJSON)", ln):
-            errors.append(f"{path}: smoke credentials must not be taken from a public input: {ln.strip()}")
+def call(d):
+    return d[True]["workflow_call"]  # PyYAML parses `on` as True
 
-# Smoke Report names: built from the validated descriptor (environment + slot) and run_attempt in a step of the same job, never from the Build artifact name
-# (empty on a deferred verify). Two apps / slots of one run, deferred verify included, must yield distinct names.
-for jn, job in dlv.items():
-    steps = job.get("steps", []) if isinstance(job, dict) else []
-    for st in steps:
-        if str(st.get("uses", "")).startswith("actions/upload-artifact") and "smoke-report" in str(st["with"].get("name", "")) + str([x.get("run", "") for x in steps]):
-            gen = [x for x in steps if x.get("id") == "report"]
-            if str(st["with"]["name"]) != "${{ steps.report.outputs.name }}" or len(gen) != 1:
-                errors.append(f"{jn}: the smoke report upload must use the name generated by the `report` step")
+
+def needs_of(job):
+    n = job.get("needs") or []
+    return [n] if isinstance(n, str) else list(n)
+
+
+def steps_of(job):
+    return job.get("steps") or []
+
+
+def uses_action(step, name):
+    return str(step.get("uses", "")).rstrip("/").endswith(f"/actions/{name}")
+
+
+def is_checkout(step):
+    return str(step.get("uses", "")).startswith("actions/checkout@")
+
+
+def is_upload(step):
+    return str(step.get("uses", "")).startswith("actions/upload-artifact@")
+
+
+def refs_in(value):
+    out = set()
+    if isinstance(value, dict):
+        for k, v in value.items():
+            out |= references(v, bare=True) if k == "if" and isinstance(v, str) else refs_in(v)
+    elif isinstance(value, list):
+        for v in value:
+            out |= refs_in(v)
+    elif isinstance(value, str):
+        out |= references(value)
+    return out
+
+
+def is_credential_ref(ref):
+    r = ref.lower()
+    return r in ("secrets", "github", "github.token") or r.startswith(("secrets.", "github.token."))
+
+
+def credentials_in(node):
+    return sorted(r for r in refs_in(node) if is_credential_ref(r))
+
+
+def credential_names(node):
+    return sorted(k for k in (node.get("env") or {}) if re.match(r"(CLOUDFLARE_|GH_TOKEN$|GITHUB_TOKEN$)", k, re.I))
+
+
+def reads_secret(node, name):
+    return any(r.lower() in ("secrets", f"secrets.{name.lower()}") for r in refs_in(node))
+
+
+def rendered(mapping, ctx):
+    return {k: render(v, ctx) for k, v in (mapping or {}).items()}
+
+
+def pr_github(fork, action="synchronize", number=7, head_ref="feat", head_sha=HEAD_SHA):
+    return {
+        "event_name": "pull_request", "repository": REPO, "ref": f"refs/pull/{number}/merge", "sha": SHA, "run_id": "99", "run_attempt": "1", "token": "<<SECRET:github.token>>",
+        "event": {"action": action, "pull_request": {"number": number, "head": {"ref": head_ref, "sha": head_sha, "repo": {"full_name": FORK_REPO if fork else REPO}}}},
+    }
+
+
+def push_github(ref="refs/heads/main"):
+    return {"event_name": "push", "repository": REPO, "ref": ref, "sha": SHA, "run_id": "99", "run_attempt": "1", "event": {}}
+
+
+def input_defaults(wf):
+    return {
+        name: spec.get("default", "app" if spec.get("required") and spec.get("type") == "string" else {"boolean": False, "number": 0}.get(spec.get("type"), ""))
+        for name, spec in (call(wf).get("inputs") or {}).items()
+    }
+
+
+def _needs_status(needs):
+    if not needs:
+        return "success"
+    res = {v.get("result") for v in needs.values()}
+    if "failure" in res and "cancelled" in res:
+        return {"failure", "cancelled"}
+    for s in ("cancelled", "failure"):
+        if s in res:
+            return s
+    return "skipped" if "skipped" in res or any(r != "success" for r in res) else "success"
+
+
+def job_runs(job, ctx, results):
+    direct = needs_of(job)
+    needs = {n: results.get(n, {"result": "success", "outputs": {}}) for n in direct}
+    status = _needs_status(needs) if direct else ctx.get("_status", "success")
+    return condition(job.get("if"), {**ctx, "needs": needs, "_status": status})
+
+
+def _const_continue_on_error(node):
+    """Return True/False when continue-on-error is absent or constant; None when conditional/ambiguous."""
+    v = node.get("continue-on-error")
+    if v is None or isinstance(v, bool):
+        return False if v is None else v
+    if not isinstance(v, str):
+        return None
+    if "${{" in v:
+        if references(v):
+            return None
+        v = render(v, {})
+        if isinstance(v, bool):
+            return v
+    s = str(v).strip().lower()
+    return False if s in ("false", "") else (True if s == "true" else None)
+
+
+def _reaches(jobs, start, target):
+    seen, stack = set(), [start]
+    while stack:
+        for n in needs_of(jobs.get(stack.pop(), {})):
+            if n == target:
+                return True
+            if n not in seen:
+                seen.add(n)
+                stack.append(n)
+    return False
+
+
+def values_of_key(node, key):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k == key:
+                yield v
+            yield from values_of_key(v, key)
+    elif isinstance(node, list):
+        for v in node:
+            yield from values_of_key(v, key)
+
+
+def check_repo(root="."):
+    errors = []
+    cache = {}
+
+    def fail(msg):
+        errors.append(msg)
+
+    def load(rel):
+        if rel not in cache:
+            with open(os.path.join(root, rel)) as f:
+                cache[rel] = yaml.load(f, Loader=YAML_LOADER)
+        return cache[rel]
+
+    def stage_of(step, where):
+        if not uses_action(step, "cf-deploy"):
+            return None
+        stage = (step.get("with") or {}).get("stage")
+        if not isinstance(stage, str) or "${{" in stage:
+            fail(f"{where}: every cf-deploy step needs a literal `stage` (got {stage!r})")
+            return None
+        return stage
+
+    def stages_of(job, where):
+        return [s for s in (stage_of(st, where) for st in steps_of(job)) if s]
+
+    def the_job(wf, stage, label):
+        found = [j for j, job in wf["jobs"].items() if stage in stages_of(job, j)]
+        if len(found) != 1:
+            raise AssertionError(f"{label}: exactly one job must run cf-deploy stage '{stage}', found {found}")
+        return found[0], wf["jobs"][found[0]]
+
+    paths = sorted(glob.glob(os.path.join(root, ".github/workflows/_cf-worker-*.yml")) + glob.glob(os.path.join(root, ".github/workflows/_mcp-*.yml")))
+    WF = {os.path.relpath(p, root): load(os.path.relpath(p, root)) for p in paths if not p.endswith("_cf-worker-preview-gc.yml")}
+
+    # ---- structure (what actionlint cannot check due to `$/` self-repo syntax + retired vocabulary) ----
+    def check_structure():
+        retired = ("lint_cmd", "typecheck_cmd", "test_unit_cmd", "test_integration_cmd", "deployment_strategy", "preview_on_branch_push",
+                   "shared_dev_on_branch_push", "shared_dev_native_preview_on_branch_push", "persistent_dev_ref", "native_dev_url", "native-branch", "persistent-dev")
+        for path, d in WF.items():
+            with open(os.path.join(root, path)) as f:
+                text = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in f.read().split("\n"))
+            for ref in re.findall(r"(?m)^\s*(?:-\s*)?uses:\s*(\$/\S+)\s*$", text):
+                target = os.path.join(root, ref[2:])
+                if "@" in ref:
+                    fail(f"{path}: '{ref}' must not carry a ref")
+                elif not os.path.exists(target) and not os.path.exists(os.path.join(target, "action.yml")):
+                    fail(f"{path}: '{ref}' does not exist in this repository")
+            for jid, job in d["jobs"].items():
+                callee = job.get("uses", "")
+                if callee.startswith("$/"):
+                    cpath = callee[2:]
+                    cin = call(load(cpath))
+                    cdecl = cin.get("inputs", {})
+                    for k in job.get("with", {}):
+                        if k not in cdecl:
+                            fail(f"{path}: job '{jid}' passes '{k}' which {cpath} does not declare")
+                    for k, v in cdecl.items():
+                        if v.get("required") and k not in job.get("with", {}):
+                            fail(f"{path}: job '{jid}' does not pass required input '{k}' of {cpath}")
+                    for k in job.get("secrets", {}) if isinstance(job.get("secrets"), dict) else []:
+                        if k not in cin.get("secrets", {}):
+                            fail(f"{path}: job '{jid}' passes secret '{k}' which {cpath} does not declare")
+            for scope, j, o in re.findall(r"\b(needs|jobs)\.([\w-]+)\.outputs\.([\w-]+)", text):
+                job = d["jobs"].get(j, {})
+                if str(job.get("uses", "")).startswith("$/") and o not in call(load(job["uses"][2:])).get("outputs", {}):
+                    fail(f"{path}: {scope}.{j}.outputs.{o} is not an output of job '{j}'")
+            for bad in retired:
+                if re.search(rf"\b{re.escape(bad)}\b", text):
+                    fail(f"{path}: retired symbol '{bad}'")
+
+    # ---- CI verdict job & required checks ----
+    def check_ci_gate():
+        v2, ci = WF[V2], WF[CI]
+        for jid, job in v2["jobs"].items():
+            if str(job.get("uses", "")).endswith("/_cf-worker-ci.yml") and (job.get("name") or jid) != "CI":
+                fail(f"{V2}: CI call job '{jid}' display name must be 'CI' (Required Check '<caller job> / CI / Gate')")
+        value = call(ci).get("outputs", {}).get("validation", {}).get("value", "")
+        val_refs = [r for r in references(value) if r.startswith("jobs.") and len(r.split(".")) >= 4 and r.split(".")[2] == "outputs"]
+        sources = {r.split(".")[1] for r in val_refs}
+        if len(val_refs) != 1 or len(sources) != 1 or val_refs[0].split(".")[1] not in ci["jobs"]:
+            fail(f"{CI}: outputs.validation must come from one known job output, found {sorted(val_refs)}")
+            return
+        _, gid, _, job_out = val_refs[0].split(".", 3)
+        gate = ci["jobs"][gid]
+        if (gate.get("name") or gid) != "Gate":
+            fail(f"{CI}: verdict job '{gid}' display name must be 'Gate' (Required Check '<caller job> / CI / Gate')")
+        for status in ("success", "failure", "cancelled", "skipped"):
+            if not condition(gate.get("if"), {"_status": status, "needs": {}}):
+                fail(f"{CI}: verdict job '{gid}' must run under always() (fails on {status})")
+        if _const_continue_on_error(gate) is not False or any(_const_continue_on_error(st) is not False for st in steps_of(gate)):
+            fail(f"{CI}: verdict job '{gid}' must not use continue-on-error (absent or constant false only)")
+
+        plan_jobs = [j for j, job in ci["jobs"].items() if any(re.search(r"stages\.mjs[\"']?\s+plan\b", str(st.get("run", ""))) for st in steps_of(job))]
+        if len(plan_jobs) != 1:
+            fail(f"{CI}: expected one Plan job running stages.mjs plan, found {plan_jobs}")
+            return
+        plan_id = plan_jobs[0]
+        stage_jobs = {}
+        for flag in ("run_verify", "run_test", "run_e2e"):
+            found = [j for j, job in ci["jobs"].items() if j not in (gid, plan_id) and f"needs.{plan_id}.outputs.{flag}" in references(str(job.get("if") or ""), bare=True)]
+            if len(found) != 1:
+                fail(f"{CI}: expected one job gated on needs.{plan_id}.outputs.{flag}, found {found}")
+                return
+            stage_jobs[flag] = found[0]
+
+        core_stages = {plan_id, stage_jobs["run_verify"], stage_jobs["run_test"], stage_jobs["run_e2e"]}
+        required_needs = core_stages | {j for j, job in ci["jobs"].items() if j != gid and j not in core_stages and _const_continue_on_error(job) is not True and not _reaches(ci["jobs"], j, gid)}
+        for j in sorted(required_needs):
+            job = ci["jobs"][j]
+            if _const_continue_on_error(job) is not False:
+                fail(f"{CI}: required job '{j}' must not use continue-on-error (absent or constant false only)")
+            for st in steps_of(job):
+                if not is_upload(st) and _const_continue_on_error(st) is not False:
+                    label = st.get("name") or st.get("id") or st.get("uses") or "run"
+                    fail(f"{CI}: required job '{j}' step '{label}' must not use continue-on-error (absent or constant false only)")
+        direct = set(needs_of(gate))
+        if not required_needs <= direct:
+            fail(f"{CI}: verdict job '{gid}' must need every required job directly (missing {sorted(required_needs - direct)})")
+        read = refs_in(steps_of(gate))
+        for n in sorted(direct):
+            if f"needs.{n}.result" not in read:
+                fail(f"{CI}: verdict job '{gid}' needs '{n}' but no step reads needs.{n}.result")
+
+        gate_steps = steps_of(gate)
+        if not any("run" in st for st in gate_steps):
+            fail(f"{CI}: verdict job '{gid}' has no run step")
+            return
+
+        def run_gate(plan_res, v_res, t_res, e_res, rv, rt, re_flag, extra_needs=None):
+            needs = {
+                plan_id: {"result": plan_res, "outputs": {"run_verify": rv, "run_test": rt, "run_e2e": re_flag}},
+                stage_jobs["run_verify"]: {"result": v_res, "outputs": {}},
+                stage_jobs["run_test"]: {"result": t_res, "outputs": {}},
+                stage_jobs["run_e2e"]: {"result": e_res, "outputs": {}},
+            }
+            for n in direct:
+                needs.setdefault(n, {"result": "success", "outputs": {}})
+            for n, res in (extra_needs or {}).items():
+                needs[n] = {"result": res, "outputs": {}}
+            ctx = {"github": push_github(), "inputs": input_defaults(ci), "needs": needs, "steps": {}, "runner": {"environment": "self-hosted"}, "_status": _needs_status(needs)}
+            env_state = {k: str(v) for k, v in rendered(gate.get("env"), ctx).items()}
+            step_ctx = {**ctx, "env": env_state}
+            job_ok = True
+            with tempfile.TemporaryDirectory() as tmp:
+                gh_out, gh_env = os.path.join(tmp, "out"), os.path.join(tmp, "env")
+                for st in gate_steps:
+                    step_ctx = {**step_ctx, "env": dict(env_state), "_status": "success" if job_ok else "failure"}
+                    sid = st.get("id")
+                    if not condition(st.get("if"), step_ctx):
+                        if sid:
+                            step_ctx["steps"][sid] = {"outputs": {}, "outcome": "skipped"}
+                        continue
+                    if uses_action(st, "cf-tools"):
+                        env_state["TOOLS_DIR"] = os.path.abspath(os.path.join(root, "actions/cf-preview"))
+                        if sid:
+                            step_ctx["steps"][sid] = {"outputs": {}, "outcome": "success"}
+                        continue
+                    if "run" not in st:
+                        continue
+                    Path(gh_out).write_text("")
+                    Path(gh_env).write_text("")
+                    run_env = {"PATH": os.environ["PATH"], "HOME": tmp, "GITHUB_OUTPUT": gh_out, "GITHUB_ENV": gh_env, **env_state,
+                               **{k: str(v) for k, v in rendered(st.get("env"), step_ctx).items()}}
+                    p = subprocess.run(["bash", "-eo", "pipefail", "-c", render(st["run"], step_ctx)], cwd=tmp, env=run_env, capture_output=True, text=True, timeout=30)
+                    outs = dict(line.split("=", 1) for line in Path(gh_out).read_text().splitlines() if "=" in line)
+                    for line in Path(gh_env).read_text().splitlines():
+                        if "=" in line:
+                            k, v = line.split("=", 1)
+                            env_state[k] = v
+                    if sid:
+                        step_ctx["steps"][sid] = {"outputs": outs, "outcome": "success" if p.returncode == 0 else "failure"}
+                    if p.returncode != 0:
+                        job_ok = False
+            job_val = render((gate.get("outputs") or {}).get(job_out, ""), step_ctx)
+            return job_ok, render(value, {**step_ctx, "jobs": {gid: {"outputs": {job_out: job_val}}}})
+
+        for desc, args in [
+            ("all required checks succeeded", ("success", "success", "success", "success", "true", "true", "true")),
+            ("optional stages skipped", ("success", "success", "skipped", "skipped", "true", "false", "false")),
+            ("optional e2e skipped", ("success", "success", "success", "skipped", "true", "true", "false")),
+        ]:
+            ok, val = run_gate(*args)
+            if not ok or val != "passed":
+                fail(f"{CI}: verdict job '{gid}' must succeed and output validation=passed when {desc} (ok={ok}, validation={val!r})")
+
+        fail_cases = [
+            (f"{stage} {bad}", ("success", *(bad if i == idx else "success" for i in range(3)), "true", "true", "true"))
+            for idx, stage in enumerate(("verify", "test", "e2e"))
+            for bad in ("failure", "cancelled", "skipped")
+        ] + [
+            ("unconfigured stage unexpectedly ran", ("success", "success", "success", "skipped", "true", "false", "false")),
+            ("plan failed", ("failure", "skipped", "skipped", "skipped", "", "", "")),
+            ("plan cancelled", ("cancelled", "skipped", "skipped", "skipped", "", "", "")),
+            ("plan missing", ("", "skipped", "skipped", "skipped", "", "", "")),
+        ]
+        for desc, args in fail_cases:
+            ok, val = run_gate(*args)
+            if ok or val == "passed":
+                fail(f"{CI}: verdict job '{gid}' must fail closed and NOT output validation=passed when {desc} (ok={ok}, validation={val!r})")
+
+        for extra in sorted(required_needs - core_stages):
+            for bad_res in ("failure", "cancelled", "skipped"):
+                ok, val = run_gate("success", "success", "success", "success", "true", "true", "true", extra_needs={extra: bad_res})
+                if ok or val == "passed":
+                    fail(f"{CI}: verdict job '{gid}' must fail closed when additional blocking job '{extra}' finished '{bad_res}' (ok={ok}, validation={val!r})")
+
+    # ---- credentials & no-suppression boundaries ----
+    def check_credentials():
+        v2, dlv = WF[V2], WF[DELIVERY]
+        for label, wf, jid, job in (("Migrate", v2, *the_job(v2, "migrate", "Migrate")), ("Deploy", dlv, *the_job(dlv, "publish", "Deploy"))):
+            for scope, env in (("workflow", wf.get("env")), ("job", job.get("env"))):
+                found = credentials_in(env or {}) + credential_names({"env": env})
+                if found:
+                    fail(f"{label} ({jid}): credentials must be STEP-level env, never {scope}-level env: {found}")
+            if any(re.match(r"actions/(upload|download)-artifact@", str(st.get("uses", "")), re.I) for st in steps_of(job)):
+                fail(f"{label} ({jid}): must not use GitHub Actions artifacts")
+            for i, st in enumerate(steps_of(job)):
+                stage = stage_of(st, jid)
+                found = credentials_in(st) + credential_names(st)
+                if found and stage not in ("precheck", "migrate", "publish"):
+                    fail(f"{label} ({jid}) step {i}: credentials {found} may only reach precheck / migrate / publish, never checkout, build or other steps")
+                if stage == "build" and "env" in st:
+                    st_env = st.get("env")
+                    if not isinstance(st_env, dict):
+                        fail(f"{label} ({jid}): build step env must be a mapping")
+                    else:
+                        bad = [k for k in st_env if BUILD_FORBIDDEN_ENV.search(str(k))] + [r for r in refs_in(st_env) if any(BUILD_FORBIDDEN_ENV.search(s) for s in r.split("."))]
+                        if bad:
+                            fail(f"{label} ({jid}): build step env {bad} must not carry credentials or sensitive variables")
+            order = stages_of(job, jid)
+            first, second = ("precheck", "migrate") if label == "Migrate" else ("build", "publish")
+            if first not in order or second not in order or max(i for i, s in enumerate(order) if s == first) > min(i for i, s in enumerate(order) if s == second):
+                fail(f"{label} ({jid}): must run stages {[first, second]} in order, found {order}")
+            if label == "Migrate" and "build" in order:
+                fail(f"{label} ({jid}): must not build (Deploy builds the one copy)")
+            if "environment" not in job:
+                fail(f"{label} ({jid}): must run in the target's GitHub Environment")
+        builders = [j for j, job in v2["jobs"].items() if "build" in stages_of(job, j)]
+        if builders:
+            fail(f"{V2}: jobs {builders} build: Deploy builds locally, there is no separate Build job")
+        for stage in ("publish", "rollback"):
+            jid, job = the_job(dlv, stage, stage)
+            if any(uses_action(st, "setup") or re.search(r"\b(pnpm|npm|npx|yarn|bun)\b", f"{st.get('uses', '')}\n{st.get('run', '')}") for st in steps_of(job)):
+                fail(f"credential-bearing delivery job '{jid}' must not install application dependencies")
+        for path, wf in ((V2, v2), (DELIVERY, dlv)):
+            for jid, job in wf["jobs"].items():
+                if _const_continue_on_error(job) is not False or any(_const_continue_on_error(st) is not False for st in steps_of(job) if not is_upload(st)):
+                    fail(f"{path}: job '{jid}' must not use continue-on-error on non-upload steps")
+
+    # ---- runner isolation ----
+    def check_runners():
+        ci, dlv = WF[CI], WF[DELIVERY]
+        inputs_ci = {k: "attacker-label" for k in (call(ci).get("inputs") or {})}
+        plan_calls = []
+        for fork in (True, False):
+            ctx = {"github": pr_github(fork), "inputs": inputs_ci}
+            for jid, job in ci["jobs"].items():
+                for st in steps_of(job):
+                    if re.search(r"stages\.mjs[\"']?\s+plan\b", str(st.get("run", ""))):
+                        env = rendered(st.get("env"), ctx)
+                        plan_calls.append((fork, jid, st, ctx, {"event": env.get("EVENT"), "isFork": env.get("IS_FORK") in (True, "true"), "runner": env.get("RUNNER") or "linux"}))
+        code = ("const m = await import(process.env.MOD); const fs = await import('node:fs');"
+                "const args = JSON.parse(fs.readFileSync(0, 'utf8'));"
+                "console.log(JSON.stringify({approved: m.APPROVED_HOSTED_RUNNERS, picked: args.map((a) => m.runnerFor(a))}));")
+        p = subprocess.run(["node", "--input-type=module", "-e", code], input=json.dumps([c[4] for c in plan_calls]),
+                           env={**os.environ, "MOD": "file://" + os.path.abspath(os.path.join(root, STAGES_JS))}, capture_output=True, text=True, check=True)
+        res = json.loads(p.stdout)
+        approved, needs_by_fork = res["approved"], {True: {}, False: {}}
+        for (fork, jid, st, ctx, _), picked in zip(plan_calls, res["picked"]):
+            step_ctx = {**ctx, "steps": {st["id"]: {"outputs": {"runner": picked}}}}
+            needs_by_fork[fork][jid] = {"result": "success", "outputs": rendered({k: v for k, v in (ci["jobs"][jid].get("outputs") or {}).items() if k == "runner"}, step_ctx)}
+        jobs = [(CI, ci, jid, job) for jid, job in ci["jobs"].items()] + [(DELIVERY, dlv, *the_job(dlv, s, lbl)) for s, lbl in (("publish", "Deploy"), ("app-smoke", "App Smoke"))]
+        for path, wf, jid, job in jobs:
+            inputs = {k: "attacker-label" for k in (call(wf).get("inputs") or {})}
+            for fork in (True, False):
+                got = render(job.get("runs-on"), {"github": pr_github(fork), "inputs": inputs, "needs": needs_by_fork[fork] if path == CI else {}})
+                if fork and not (isinstance(got, str) and got in approved):
+                    fail(f"{path}: job '{jid}' runs-on {got!r} for a FORK pull request; must be {approved}")
+                if not fork and got != inputs["runner"]:
+                    fail(f"{path}: job '{jid}' runs-on {got!r} for a same-repo pull request; must be inputs.runner")
+
+    # ---- upstream gating & release ----
+    def check_gating():
+        v2, dlv = WF[V2], WF[DELIVERY]
+        mid, migrate = the_job(v2, "migrate", "Migrate")
+        plan_jobs = [j for j, job in v2["jobs"].items() if any(re.search(r"cli\.mjs[\"']?\s+plan\b", str(st.get("run", ""))) for st in steps_of(job))]
+        lc_ids = [j for j, job in v2["jobs"].items() if str(job.get("uses", "")).endswith("/_cf-worker-lifecycle.yml")]
+        dlv_ids = [j for j, job in v2["jobs"].items() if str(job.get("uses", "")).endswith("/_cf-worker-delivery.yml")]
+        ci_ids = [j for j, job in v2["jobs"].items() if str(job.get("uses", "")).endswith("/_cf-worker-ci.yml")]
+        if any(len(x) != 1 for x in (plan_jobs, lc_ids, dlv_ids, ci_ids)):
+            fail(f"{V2}: expected one Plan/Lifecycle/CI/Delivery job, found {plan_jobs}/{lc_ids}/{ci_ids}/{dlv_ids}")
+            return
+        pid, lcid, did, ciid = plan_jobs[0], lc_ids[0], dlv_ids[0], ci_ids[0]
+        v2_def = input_defaults(v2)
+
+        for ok, desc, gh, ov in [
+            (True, "main push", push_github("refs/heads/main"), {}),
+            (True, "same-repo PR preview", pr_github(False), {"preview_policy": "pr", "dev_on_pr": False}),
+            (True, "same-repo PR dev_on_pr", pr_github(False), {"dev_on_pr": True, "dev_driver": "native-preview"}),
+            (True, "workflow_dispatch", {**push_github(), "event_name": "workflow_dispatch"}, {"dispatch_target": ""}),
+            (True, "pipeline_phase=verify", push_github("refs/heads/feat"), {"pipeline_phase": "verify"}),
+            (False, "fork PR", pr_github(True), {"preview_policy": "pr", "dev_on_pr": True, "dev_driver": "native-preview"}),
+            (False, "feature push", push_github("refs/heads/feat"), {"preview_policy": "pr", "dev_driver": "native-preview"}),
+            (False, "merge_group", {**push_github("refs/heads/gh-readonly-queue/main/x"), "event_name": "merge_group"}, {"preview_policy": "pr"}),
+            (False, "delete event", {**push_github(), "event_name": "delete"}, {}),
+            (False, "same-repo PR none/none", pr_github(False), {"preview_policy": "none", "dev_driver": "none"}),
+        ]:
+            if job_runs(v2["jobs"][pid], {"github": gh, "inputs": {**v2_def, **ov}}, {}) != ok:
+                fail(f"{V2}: Plan ('{pid}') must {'run' if ok else 'NOT run'} for {desc}")
+
+        for ok, desc, gh, ov in [
+            (True, "same-repo PR closed", pr_github(False, "closed"), {"preview_policy": "pr"}),
+            (False, "fork PR closed", pr_github(True, "closed"), {"preview_policy": "pr"}),
+            (False, "same-repo PR synchronize", pr_github(False, "synchronize"), {"preview_policy": "pr"}),
+            (False, "preview_policy=none", pr_github(False, "closed"), {"preview_policy": "none"}),
+            (False, "pipeline_phase=verify", pr_github(False, "closed"), {"preview_policy": "pr", "pipeline_phase": "verify"}),
+        ]:
+            if job_runs(v2["jobs"][lcid], {"github": gh, "inputs": {**v2_def, **ov}}, {}) != ok:
+                fail(f"{V2}: Lifecycle ('{lcid}') must {'run' if ok else 'NOT run'} for {desc}")
+
+        plan_out = {"has_migrations": "true", "has_delivery": "true", "target": "production", "descriptor": '{"target":"production"}', "target_url": "https://app.example", "inputs_json": '{"app_name":"app"}'}
+        plan_ids = {r.split(".")[1] for r in refs_in([migrate, v2["jobs"][did]]) if r.startswith("needs.") and r.split(".")[-1] in plan_out}
+
+        def up(plan_res="success", hm="true", hd="true", ci_res="success", val="passed", mig="success"):
+            p_out = {} if plan_res == "skipped" else {**plan_out, "has_migrations": hm, "has_delivery": hd}
+            return {**{p: {"result": plan_res, "outputs": p_out} for p in plan_ids}, ciid: {"result": ci_res, "outputs": {"validation": val}}, mid: {"result": mig, "outputs": {"migration_json": '{"migration":"applied"}'}}}
+
+        def pctx(ph="all"):
+            return {"github": push_github(), "inputs": {**v2_def, "app_name": "app", "pipeline_phase": ph}}
+
+        common_bad = {"Plan failed": (pctx(), up(plan_res="failure")), "Plan cancelled": (pctx(), up(plan_res="cancelled")), "Plan skipped": (pctx(), up(plan_res="skipped")),
+                      "CI failed": (pctx(), up(ci_res="failure")), "CI cancelled": (pctx(), up(ci_res="cancelled")), "CI skipped": (pctx(), up(ci_res="skipped")),
+                      "CI empty verdict": (pctx(), up(val="")), "CI verdict 'failed'": (pctx(), up(val="failed"))}
+        mig_happy = [(pctx("all"), up()), (pctx("deploy"), up())]
+        mig_bad = {**common_bad, "has_migrations is false": (pctx(), up(hm="false")), "pipeline_phase is verify": (pctx("verify"), up())}
+        dlv_happy = [(pctx("all"), up()), (pctx("all"), up(hm="false", mig="skipped")), (pctx("deploy"), up()),
+                     (pctx("verify"), up(hm="false", ci_res="skipped", val="", mig="skipped"))]
+        dlv_bad = {**common_bad, "has_delivery is false": (pctx(), up(hd="false")), "Migrate failed": (pctx(), up(mig="failure")),
+                   "Migrate cancelled": (pctx(), up(mig="cancelled")), "Migrate failed in verify": (pctx("verify"), up(ci_res="skipped", val="", mig="failure"))}
+        for jid, label, happy, bad in ((mid, "Migrate", mig_happy, mig_bad), (did, "Delivery", dlv_happy, dlv_bad)):
+            job = v2["jobs"][jid]
+            if ciid not in needs_of(job):
+                fail(f"{V2}: public job '{jid}' must need CI Gate '{ciid}'")
+            for c, res in happy:
+                if not job_runs(job, c, res):
+                    fail(f"{V2}: {label} ('{jid}') must run in happy path (phase={c['inputs']['pipeline_phase']})")
+            for why, (c, res) in bad.items():
+                if job_runs(job, c, res):
+                    fail(f"{V2}: {label} ('{jid}') must NOT run when {why}")
+
+        state = json.dumps({"inputs": {"app_name": "app"}, "descriptor": {"target": "production"}, "handoff": '{"published":"true"}', "migration": '{"migration":"none"}', "group": "cfv2-g"})
+        dw = rendered(v2["jobs"][did].get("with"), {"github": push_github(), "inputs": {**v2_def, "app_name": "app", "pipeline_phase": "verify", "phase_state": state, "upstream_gate": "success"}, "needs": up(hm="false", ci_res="skipped", val="", mig="skipped")})
+        if (dw.get("phase"), dw.get("handoff_json"), dw.get("migration_json_in"), dw.get("upstream_gate")) != ("verify", '{"published":"true"}', '{"migration":"none"}', "success"):
+            fail(f"{V2}: deferred verify handoff wiring failed for delivery.with: {dw}")
+        if json.loads(dw.get("call_inputs_json") or "{}").get("app_name") != "app":
+            fail(f"{V2}: delivery.with.call_inputs_json missing app_name in verify phase")
+        for ph in ("all", "deploy"):
+            dw0 = rendered(v2["jobs"][did].get("with"), {"github": push_github(), "inputs": {**v2_def, "app_name": "app", "pipeline_phase": ph}, "needs": up()})
+            if dw0.get("handoff_json") != "" or dw0.get("upstream_gate") != "":
+                fail(f"{V2}: delivery.with must not pass verify handoff in phase '{ph}'")
+
+        dlv_jobs = tuple(the_job(dlv, s, s)[1] for s in ("publish", "app-smoke", "verify", "rollback"))
+        sid = the_job(dlv, "verify", "Smoke")[0]
+        base_dlv = {k: "" for k in (call(dlv).get("inputs") or {})}
+        for ph, want in (("all", (True, True, True, True)), ("deploy", (True, False, False, False)), ("verify", (False, True, True, True))):
+            def mk(tgt):
+                d = json.dumps({"target": tgt, "driver": "worker", "slot": "s", "smoke_mode": "full", "environment": f"app/{tgt}", "engine_target": ENGINE_TARGET[tgt], "d1_expected_id": "", "rollback_group": "g", "deploy_group": "g"})
+                return {"github": pr_github(False) if tgt == "preview" else push_github(),
+                        "inputs": {**base_dlv, "phase": ph, "runner": "linux", "descriptor": d, "inputs_json": json.dumps({"smoke_cmd": "x", "production_rollback_policy": "automatic"}), "handoff_json": json.dumps({"published": "true"})},
+                        "needs": {j: {"result": "success", "outputs": {"handoff": json.dumps({"published": "true"}), "smoke_json": "{}"}} for j in dlv["jobs"]}}
+            c_prev, c_prod = mk("preview"), mk("production")
+            rb_res = {**c_prod["needs"], sid: {"result": "failure", "outputs": {"smoke_status": "failure", "smoke_json": "{}"}}}
+            got = (job_runs(dlv_jobs[0], c_prod, c_prod["needs"]), job_runs(dlv_jobs[1], c_prev, c_prev["needs"]), job_runs(dlv_jobs[2], c_prod, c_prod["needs"]), job_runs(dlv_jobs[3], c_prod, rb_res))
+            if got != want:
+                fail(f"{DELIVERY}: phase '{ph}' job gating expected {want}, got {got}")
+
+        releasing = [j for j, job in v2["jobs"].items() if "inputs.release_cmd" in refs_in(steps_of(job))]
+        if len(releasing) != 1:
+            fail(f"{V2}: exactly one job must run inputs.release_cmd, found {releasing}")
+            return
+        rjob = v2["jobs"][releasing[0]]
+        r_plan_ids = plan_ids | {r.split(".")[1] for r in refs_in(rjob) if r.startswith("needs.") and r.endswith(".target")}
+
+        def rruns(target="production", verified="true", rollback="", github=None, delivery="success", plan="success", phase="all", release_cmd="release"):
+            res = {**{p: {"result": plan, "outputs": {"target": target} if plan == "success" else {}} for p in r_plan_ids},
+                   did: {"result": delivery, "outputs": {"smoke_json": json.dumps({"deployed_and_verified": verified}) if verified is not None else "", "rollback_result": rollback}}}
+            return job_runs(rjob, {"github": github or push_github(), "inputs": {**v2_def, "release_cmd": release_cmd, "pipeline_phase": phase}}, res)
+
+        for ph in ("all", "verify"):
+            if not rruns(phase=ph):
+                fail(f"{V2}: Release must run after verified Production delivery on main (phase={ph})")
+        for why, kw in {
+            "pipeline_phase is deploy": {"phase": "deploy"}, "release_cmd is empty": {"release_cmd": ""},
+            "not verified": {"verified": "false"}, "no smoke result": {"verified": None},
+            "rollback restored": {"rollback": "restored_verified"}, "rollback failed": {"rollback": "failed"},
+            "target Preview": {"target": "preview"}, "target Dev": {"target": "dev"},
+            "event pull_request": {"github": {**pr_github(False), "ref": "refs/heads/main"}}, "event fork PR": {"github": pr_github(True)},
+            "event workflow_dispatch": {"github": {**push_github(), "event_name": "workflow_dispatch"}}, "event merge_group": {"github": {**push_github("refs/heads/gh-readonly-queue/main/x"), "event_name": "merge_group"}},
+            "push not on main": {"github": push_github("refs/heads/feat")},
+            "delivery failed": {"delivery": "failure"}, "delivery cancelled": {"delivery": "cancelled"}, "delivery skipped": {"delivery": "skipped"},
+            "plan failed": {"plan": "failure"}, "plan cancelled": {"plan": "cancelled"}, "plan skipped": {"plan": "skipped"},
+        }.items():
+            if rruns(**kw):
+                fail(f"{V2}: Release must NOT run when {why}")
+
+    # ---- composite engine action ----
+    def engine_command(step):
+        code = "\n".join(re.sub(r"(^|\s)#.*", "", line) for line in str(step.get("run", "")).split("\n"))
+        if "engine.sh" not in code:
+            return None
+        found = re.findall(r"engine\.sh[\"']?[ \t]+([a-z][\w-]*)(?:[ \t]+([a-z][\w-]*))?", code)
+        if len(found) != 1 or code.count("engine.sh") != 1:
+            fail(f"{ACTION}: cannot identify engine subcommand of step {step.get('run')!r}")
+            return None
+        return f"{found[0][0]} {found[0][1]}" if found[0][0] == "guard" else found[0][0]
+
+    def action_ctx(stage, target, engine_target=None):
+        return {"inputs": {"stage": stage, "target": engine_target or ENGINE_TARGET[target], "descriptor": json.dumps({"target": target}), "upstream_gate": ""},
+                "env": {}, "steps": {}, "runner": {"environment": "self-hosted"}, "github": push_github()}
+
+    def check_engine():
+        steps = load(ACTION)["runs"]["steps"]
+        cmds = [engine_command(st) for st in steps]
+        setup = {i for i, st in enumerate(steps) if uses_action(st, "setup")}
+        known = {c for c in cmds if c}
+        for needed in ("build", "guard start", "artifact-verify", "prepare", "migrate", "publish", "guard before-migration", "guard before-publish"):
+            if needed not in known:
+                fail(f"{ACTION}: no step runs `engine.sh {needed}`")
+        if not setup:
+            fail(f"{ACTION}: no step installs dependencies through $/actions/setup")
+        for stage in ("precheck", "migrate", "publish", "build", "verify", "app-smoke", "rollback"):
+            for target, eng_t in [(t, ENGINE_TARGET[t]) for t in TARGETS] + [("dev", "preview")]:
+                on = [i for i, st in enumerate(steps) if condition(st.get("if"), action_ctx(stage, target, eng_t))]
+                at = lambda cmd: [i for i in on if cmds[i] == cmd]  # noqa: E731
+                where = f"{ACTION}: stage {stage} x {target}"
+                if not (stage in ("build", "app-smoke") or (stage == "verify" and target != "preview")) and (setup & set(on)):
+                    fail(f"{where}: must not install application dependencies")
+                if stage == "build" and not (setup & set(on)):
+                    fail(f"{where}: build must install dependencies")
+                if bool(at("build")) != (stage == "build"):
+                    fail(f"{where}: `engine.sh build` must run in build stage only")
+                if stage in ("precheck", "migrate", "publish") and not at("guard start"):
+                    fail(f"{where}: stale-SHA `guard start` must run")
+                if stage in ("build", "app-smoke") and any((cmds[i] or "").startswith("guard ") for i in on):
+                    fail(f"{where}: stale-SHA guard must not run in token-less stages")
+                if stage == "publish":
+                    av, pr, pb = at("artifact-verify"), at("prepare"), at("publish")
+                    if not (av and pr and pb and max(av) < min(pr) and max(av) < min(pb)):
+                        fail(f"{where}: artifact must be verified BEFORE prepare and publish")
+                for mut, grd in (("migrate", "guard before-migration"), ("publish", "guard before-publish")):
+                    if stage == mut and not (at(mut) and at(grd) and min(at(grd)) < min(at(mut))):
+                        fail(f"{where}: `engine.sh {grd}` must run before `engine.sh {mut}`")
+
+    # ---- checkouts ----
+    def check_checkouts():
+        mid, _ = the_job(WF[V2], "migrate", "Migrate")
+        for path, d in WF.items():
+            defs = input_defaults(d)
+            for jid, job in d["jobs"].items():
+                for st in steps_of(job):
+                    if not is_checkout(st):
+                        continue
+                    w = st.get("with") or {}
+                    if "ref" in w:
+                        got = render(w["ref"], {"github": pr_github(False), "inputs": defs, "needs": {}, "steps": {}, "env": {}})
+                        if got != SHA:
+                            fail(f"{path}: job '{jid}' must check out tested merge candidate (github.sha), not {'the PR head' if got == HEAD_SHA else repr(got)}")
+                    if (path == DELIVERY or (path == V2 and jid == mid)) and w.get("persist-credentials") is not False:
+                        fail(f"{path}: job '{jid}' checkout must set persist-credentials: false")
+
+    # ---- Preview Smoke / Rollback / SMOKE_ENV boundaries ----
+    def check_smoke_boundary():
+        dlv = WF[DELIVERY]
+        sec_names = set(call(dlv).get("secrets") or {}) | set(SMOKE_SECRETS) | {r.split(".")[1] for r in refs_in(dlv["jobs"]) if r.startswith("secrets.")}
+        dlv_inputs = {k: "" for k in (call(dlv).get("inputs") or {})}
+        sec_vals = {n: f"<<SECRET:{n}>>" for n in sec_names}
+
+        def dctx(target, policy="automatic", smoke_status="failure", gate_blocked="", step_ids=()):
+            smoke_j = json.dumps({"gate_blocked": gate_blocked}) if gate_blocked else "{}"
+            return {
+                "github": pr_github(False) if target == "preview" else push_github(),
+                "inputs": {**dlv_inputs, "phase": "all", "runner": "linux", "inputs_json": json.dumps({"smoke_cmd": "x", "production_rollback_policy": policy}), "handoff_json": "",
+                           "descriptor": json.dumps({"target": target, "driver": "worker", "slot": "s", "smoke_mode": "full", "environment": f"app/{target}", "engine_target": ENGINE_TARGET[target], "d1_expected_id": "", "rollback_group": "g", "deploy_group": "g"})},
+                "secrets": sec_vals,
+                "needs": {j: {"result": "success", "outputs": {"handoff": json.dumps({"published": "true"}), "smoke_status": smoke_status, "smoke_json": smoke_j, "migration_used": "{}"}} for j in dlv["jobs"]},
+                "steps": {s: {"outputs": {o: "true" for o in outs}, "outcome": "success"} for s, outs in step_ids},
+                "env": {}, "runner": {"temp": "/tmp", "environment": "self-hosted"}, "job": {"status": "success"},
+            }
+
+        if credentials_in(dlv.get("env") or {}):
+            fail(f"{DELIVERY}: no workflow-level credential")
+        aid, asmk = the_job(dlv, "app-smoke", "App Smoke")
+        if credentials_in(asmk):
+            fail(f"app-smoke job '{aid}' must not reference any credential: {credentials_in(asmk)}")
+        for node in [asmk] + steps_of(asmk):
+            bad = [k for k in (node.get("env") or {}) if re.match(r"^(GH_TOKEN|GITHUB_TOKEN|CLOUDFLARE_|SMOKE_|PREVIEW_SECRETS|CF_ACCESS_)", k, re.I)] + [k for k in (node.get("with") or {}) if k in ("smoke_username", "smoke_password", "smoke_env", "preview_secrets")]
+            if bad:
+                fail(f"app-smoke job '{aid}' must not receive {bad}")
+        if "environment" in asmk:
+            fail(f"app-smoke job '{aid}' must not use a deployment environment")
+        perms = asmk.get("permissions")
+        if not isinstance(perms, dict) or not set(perms.items()) <= {("contents", "read")}:
+            fail(f"app-smoke job '{aid}' permissions must be subset of {{contents: read}}, found {perms!r}")
+        for target in TARGETS:
+            c = dctx(target)
+            if job_runs(asmk, c, c["needs"]) != (target == "preview"):
+                fail(f"app-smoke job '{aid}' must run for Preview only (failed on {target})")
+
+        sid, smoke = the_job(dlv, "verify", "Smoke")
+        if aid not in needs_of(smoke) or f"needs.{aid}.result" not in refs_in(smoke):
+            fail(f"Smoke job '{sid}' must directly need '{aid}' and read needs.{aid}.result")
+        for jid, job in dlv["jobs"].items():
+            if reads_secret(job, "PREVIEW_SECRETS") or any("preview_secrets" in (st.get("with") or {}) for st in steps_of(job)):
+                fail(f"delivery job '{jid}' must not receive PREVIEW_SECRETS")
+
+        read = {}
+        for ref in refs_in(smoke):
+            parts = ref.split(".")
+            if parts[0] == "steps" and len(parts) >= 4 and parts[2] == "outputs":
+                read.setdefault(parts[1], set()).add(parts[3])
+        step_ids = list(read.items())
+
+        pctx = dctx("preview", step_ids=step_ids)
+        if any(is_checkout(st) and condition(st.get("if"), {**pctx, "env": rendered(smoke.get("env"), pctx)}) for st in steps_of(smoke)):
+            fail(f"Smoke job '{sid}' must not check out a Preview's PR code")
+        def job_text(c):
+            e_ctx = {**c, "env": rendered(smoke.get("env"), c)}
+            return "\n".join(json.dumps([e_ctx["env"], rendered(st.get("env"), e_ctx), rendered(st.get("with"), e_ctx), render(st.get("run", ""), e_ctx)], default=str) for st in steps_of(smoke))
+        ptxt, prod_txt = job_text(pctx), job_text(dctx("production", step_ids=step_ids))
+        for name in SMOKE_SECRETS:
+            if f"<<SECRET:{name}>>" in ptxt:
+                fail(f"Smoke job '{sid}' must not pass {name} for a Preview")
+        for name in ("SMOKE_USERNAME", "SMOKE_PASSWORD"):
+            if f"<<SECRET:{name}>>" not in prod_txt:
+                fail(f"Smoke job '{sid}' must pass {name} for Production")
+
+        rid, rb = the_job(dlv, "rollback", "Rollback")
+        def rb_runs(target="production", **kw):
+            c = dctx(target, **kw)
+            res = {**c["needs"], sid: {**c["needs"][sid], "result": "failure" if kw.get("smoke_status", "failure") == "failure" else "success"}}
+            return job_runs(rb, c, res)
+        if not rb_runs(target="production"):
+            fail(f"rollback job '{rid}' must run for Production + automatic + failed smoke")
+        for why, kw in {"a Preview": {"target": "preview"}, "Dev": {"target": "dev"}, "a manual policy": {"policy": "manual"},
+                        "a disabled policy": {"policy": "disabled"}, "a successful smoke": {"smoke_status": "success"},
+                        "a blocked cross-service gate": {"target": "production", "gate_blocked": "true"}}.items():
+            if rb_runs(**kw):
+                fail(f"rollback job '{rid}' must NOT run for {why}")
+
+    def check_smoke_env():
+        v2, dlv = WF[V2], WF[DELIVERY]
+        if "smoke_env" in call(v2).get("inputs", {}) or "smoke_vars" not in call(v2).get("inputs", {}):
+            fail("_cf-worker-v2.yml: `smoke_env` must not be a public input; `smoke_vars` replaces it")
+        if "SMOKE_ENV" not in (call(v2).get("secrets") or {}) or "SMOKE_ENV" not in (call(dlv).get("secrets") or {}):
+            fail("SMOKE_ENV secret must be declared by v2 and delivery workflows")
+        trusted = {(DELIVERY, the_job(dlv, s, s)[0]) for s in ("verify", "rollback")} | {(V2, j) for j, job in v2["jobs"].items() if str(job.get("uses", "")).endswith("/_cf-worker-delivery.yml")}
+        for path, d in WF.items():
+            if reads_secret(d.get("env") or {}, "SMOKE_ENV"):
+                fail(f"{path}: no workflow-level SMOKE_ENV")
+            for jid, job in d["jobs"].items():
+                if (reads_secret(job, "SMOKE_ENV") or job.get("secrets") == "inherit") and (path, jid) not in trusted:
+                    fail(f"{path}: job '{jid}' must not receive SMOKE_ENV")
+            for value in values_of_key(d["jobs"], "smoke_env"):
+                if refs_in(value) != {"secrets.SMOKE_ENV"}:
+                    fail(f"{path}: `smoke_env: {value}` must reference only secrets.SMOKE_ENV")
+
+    # ---- report names (batched bash execution) ----
+    def check_report_names():
+        dlv = WF[DELIVERY]
+        fixtures = [(e, s, a) for e, s in (("blog/preview", "native-branch"), ("www/preview", "native-branch"), ("blog/dev", "persistent-dev"), ("blog/prod", "production")) for a in ("1", "2")]
+        for jid, job, up in [(j, jb, st) for j, jb in dlv["jobs"].items() for st in steps_of(jb) if is_upload(st)]:
+            m = re.fullmatch(r"\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}", str((up.get("with") or {}).get("name", "")))
+            gen = [st for st in steps_of(job) if m and st.get("id") == m.group(1)]
+            if len(gen) != 1 or "run" not in gen[0]:
+                fail(f"{jid}: uploaded report must be named by a script step output")
                 continue
-            r = gen[0]["run"]
-            if "artifact_name" in r or "environment" not in r or ".slot" not in r or "ATTEMPT" not in r:
-                errors.append(f"{jn}: the smoke report name must come from the descriptor (environment + slot) and run_attempt, never the Build artifact name")
-            nm = lambda env, slot: f"smoke-report-{env.replace('/', '-')}-{slot}-1"  # noqa: E731  (the step's ${env//\//-} substitution)
-            if len({nm("blog/preview", "native-branch"), nm("www/preview", "native-branch"), nm("blog/dev", "persistent-dev")}) != 3:
-                errors.append(f"{jn}: smoke report names are not unique per app and slot")
+            if condition(up.get("if"), {"_status": "failure", "steps": {}, "needs": {}}) and not condition(gen[0].get("if"), {"_status": "failure", "steps": {}, "needs": {}}):
+                fail(f"{jid}: report name step must run whenever upload runs")
+            cases = [(env_name, slot, att, {"inputs": {"descriptor": json.dumps({"environment": env_name, "slot": slot})}, "github": {**push_github(), "run_attempt": att}}) for env_name, slot, att in fixtures]
+            with tempfile.TemporaryDirectory() as tmp:
+                driver = []
+                for i, (_, _, att, ctx) in enumerate(cases):
+                    sp = os.path.join(tmp, f"s{i}.sh")
+                    Path(sp).write_text(render(gen[0]["run"], ctx))
+                    envs = " ".join(f"{k}={json.dumps(str(v))}" for k, v in rendered(gen[0].get("env"), ctx).items())
+                    driver.append(f'out="{tmp}/o{i}"; : > "$out"; GITHUB_OUTPUT="$out" GITHUB_RUN_ATTEMPT={att} GITHUB_RUN_ID=99 {envs} bash -eo pipefail "{sp}" || exit 1')
+                p = subprocess.run(["bash", "-eo", "pipefail", "-c", "\n".join(driver)], cwd=tmp, env={"PATH": os.environ["PATH"], "HOME": tmp}, capture_output=True, text=True, timeout=30)
+                names = []
+                for i, (env_name, slot, att, _) in enumerate(cases):
+                    out_p = Path(tmp) / f"o{i}"
+                    got = dict(line.split("=", 1) for line in (out_p.read_text().splitlines() if out_p.exists() else []) if "=" in line).get(m.group(2), "")
+                    if p.returncode or not got or re.search(r'[\\/:*?"<>|\r\n]', got):
+                        fail(f"{jid}: invalid report name for {env_name} {slot} #{att}: {got!r} {p.stderr.strip()}")
+                    names.append(got)
+            if len(set(names)) != len(names):
+                fail(f"{jid}: smoke report names are not unique: {names}")
 
-# The engine (engine.sh ctx) requires PR_NUMBER / PR_HEAD_REF / PR_HEAD_SHA whenever the event is a pull_request. Every job that runs the delivery engine
-# (`$/actions/cf-deploy`) must therefore carry them at job level: a PR that delivers to Dev (dev_on_pr) runs Migrate as well, and a job without them dies in
-# `engine.sh guard start` ("PR_NUMBER: pull request number") before any migration.
-for path, d in WF.items():
-    for jid, job in d["jobs"].items():
-        if any("/actions/cf-deploy" in str(st.get("uses", "")) for st in job.get("steps", []) if isinstance(st, dict)):
-            missing = [k for k in ("PR_NUMBER", "PR_HEAD_REF", "PR_HEAD_SHA") if k not in (job.get("env") or {})]
-            if missing:
-                errors.append(f"{path}: job '{jid}' runs the delivery engine but does not set {', '.join(missing)} at job level")
-            # ...and the stale-SHA guard of a PR run reads `pulls/<n>` with the job's own token: without pull-requests: read it dies with HTTP 403 and "cannot read pull request".
-            # Only the stages the action guards (cf-deploy/action.yml: `guard start` for precheck | migrate | publish) need it; the unprivileged build and app-smoke
-            # stages never run the guard and deliberately hold contents: read only.
-            stages = {str((st.get("with") or {}).get("stage", "")) for st in job.get("steps", []) if isinstance(st, dict) and "/actions/cf-deploy" in str(st.get("uses", ""))}
-            if stages & {"precheck", "migrate", "publish"} and (job.get("permissions") or {}).get("pull-requests") not in ("read", "write"):
-                errors.append(f"{path}: job '{jid}' runs the delivery engine but has no pull-requests read permission (the PR stale guard needs it)")
+    # ---- PR context & permissions ----
+    def check_pr_context():
+        guards = [st for st in load(ACTION)["runs"]["steps"] if (engine_command(st) or "").startswith("guard ")]
+        guarded = {s for s in ("precheck", "migrate", "publish", "verify", "app-smoke", "rollback", "build") for t in TARGETS if any(condition(st.get("if"), action_ctx(s, t)) for st in guards)}
+        if not guarded:
+            fail(f"{ACTION}: no stage runs stale-SHA guard")
+        pr_cases = [(7, "feat", HEAD_SHA), (42, "fix/bar", "3" * 40)]
+        for path, d in WF.items():
+            defs = input_defaults(d)
+            for jid, job in d["jobs"].items():
+                eng = [st for st in steps_of(job) if uses_action(st, "cf-deploy")]
+                if not eng:
+                    continue
+                for st in eng:
+                    merged = {**(d.get("env") or {}), **(job.get("env") or {}), **(st.get("env") or {})}
+                    for num, href, hsha in pr_cases:
+                        ctx = {"github": pr_github(False, number=num, head_ref=href, head_sha=hsha), "inputs": defs, "needs": {}, "steps": {}, "env": {}, "secrets": {}}
+                        for k, exp in (("PR_NUMBER", num), ("PR_HEAD_REF", href), ("PR_HEAD_SHA", hsha)):
+                            got = render(merged.get(k), ctx)
+                            if got in (None, ""):
+                                fail(f"{path}: job '{jid}' missing {k} on pull_request")
+                            elif str(got) != str(exp):
+                                fail(f"{path}: job '{jid}' {k}={got!r} on PR #{num}, expected {exp!r}")
+                    for k in ("PR_NUMBER", "PR_HEAD_REF", "PR_HEAD_SHA"):
+                        if render(merged.get(k), {"github": push_github(), "inputs": defs, "needs": {}, "steps": {}, "env": {}, "secrets": {}}) not in (None, ""):
+                            fail(f"{path}: job '{jid}' {k} must be empty on non-PR events")
+                if (set(stages_of(job, jid)) & guarded) and (job.get("permissions") or {}).get("pull-requests") not in ("read", "write"):
+                    fail(f"{path}: job '{jid}' runs guarded engine stage without pull-requests read permission")
 
-# `dev_on_pr` is on by default and only means something where the application HAS a Dev: every use in the engine workflow must be qualified by
-# `inputs.dev_driver != 'none'` (the JS twin is devOnPrEffective in delivery.mjs), so the YAML expressions and the routing cannot drift apart.
-_v2 = open(".github/workflows/_cf-worker-v2.yml").read()
-for m in re.finditer(r"inputs\.dev_on_pr", _v2):
-    if not _v2[m.end():].startswith(" && inputs.dev_driver != 'none'"):
-        errors.append(f"_cf-worker-v2.yml: `inputs.dev_on_pr` (offset {m.start()}) is not followed by `&& inputs.dev_driver != 'none'`: it would claim a PR delivery for an app without a Dev")
+    # ---- dev_on_pr invariance when dev_driver == 'none' ----
+    def check_dev_on_pr():
+        v2 = WF[V2]
+        v2_def = input_defaults(v2)
+        def all_exprs(node):
+            if isinstance(node, dict):
+                for k, v in node.items():
+                    yield from ((v, True),) if k == "if" and isinstance(v, str) else all_exprs(v)
+            elif isinstance(node, list):
+                for v in node:
+                    yield from all_exprs(v)
+            elif isinstance(node, str):
+                for e in expressions(node):
+                    yield e, False
+        using = [(s, c) for s, c in all_exprs(v2) if "inputs.dev_on_pr" in references(s if c else "${{" + s + "}}", bare=c)]
+        ghs = [push_github(), push_github("refs/heads/feat"), {**push_github(), "event_name": "workflow_dispatch"},
+               {**push_github(), "event_name": "merge_group"}, pr_github(False, "synchronize"), pr_github(False, "closed"), pr_github(True, "synchronize")]
+        for src, cond in using:
+            for g, pol, ph, disp in [(g, p, ph, d) for g in ghs for p in ("none", "pr") for ph in ("all", "verify") for d in ("", "dev")]:
+                vals = [condition(src, {"github": g, "inputs": {**v2_def, "dev_driver": "none", "dev_on_pr": on, "preview_policy": pol, "pipeline_phase": ph, "dispatch_target": disp}})
+                        if cond else render("${{" + src + "}}", {"github": g, "inputs": {**v2_def, "dev_driver": "none", "dev_on_pr": on, "preview_policy": pol, "pipeline_phase": ph, "dispatch_target": disp}})
+                        for on in (True, False)]
+                if repr(vals[0]) != repr(vals[1]):
+                    fail(f"{V2}: `{src[:100]}` depends on inputs.dev_on_pr when dev_driver is 'none'")
+                    break
 
-for e in errors:
-    print("FAIL", e)
-# ---- MCP post-deploy (additive, optional stage): production-only guard on EVERY job, no ignored failures, serialized per portal ----
-mcp = WF.get(".github/workflows/_mcp-post-deploy.yml")
-if not mcp:
-    errors.append("missing .github/workflows/_mcp-post-deploy.yml")
-else:
-    for jid, job in mcp["jobs"].items():
-        cond = str(job.get("if", ""))
-        for need in ("deploy_target == 'production'", "deploy_verified == 'true'", "rollback_result == ''", "refs/heads/main"):
-            if need not in cond:
-                errors.append(f"_mcp-post-deploy.yml job '{jid}' must be guarded by {need} (production only, never a Preview / PR)")
-        if job.get("continue-on-error"):
-            errors.append(f"_mcp-post-deploy.yml job '{jid}' must not continue-on-error (sync / smoke failures are never ignored)")
-        for st in job.get("steps", []):
-            if st.get("continue-on-error"):
-                errors.append(f"_mcp-post-deploy.yml job '{jid}' step '{st.get('name', st.get('uses'))}' must not continue-on-error")
-    conc = mcp["jobs"]["portal"].get("concurrency") or {}
-    if not str(conc.get("group", "")).startswith("mcp-portal-") or conc.get("cancel-in-progress") is not False or conc.get("queue") != "max":
-        errors.append("_mcp-post-deploy.yml portal job must serialize per portal (group mcp-portal-*, cancel-in-progress false, queue max)")
-    sync_i = next((i for i, s in enumerate(mcp["jobs"]["portal"]["steps"]) if "mcp-portal-sync" in str(s.get("uses", ""))), -1)
-    smoke_i = next((i for i, s in enumerate(mcp["jobs"]["portal"]["steps"]) if "mcp-smoke" in str(s.get("uses", ""))), -1)
-    if not (0 <= sync_i < smoke_i):
-        errors.append("_mcp-post-deploy.yml: the capability sync must run BEFORE the portal smoke")
+    # ---- run-level concurrency: representative parity with runLockGroup() + independent YAML relations ----
+    def check_lock_group():
+        v2 = WF[V2]
+        v2_def = input_defaults(v2)
+        ev_map = {
+            ("push", "refs/heads/main", False, ""): push_github("refs/heads/main"),
+            ("push", "refs/heads/feat", False, ""): push_github("refs/heads/feat"),
+            ("workflow_dispatch", "refs/heads/main", False, ""): {**push_github("refs/heads/main"), "event_name": "workflow_dispatch"},
+            ("merge_group", "refs/heads/gh-readonly-queue/main/x", False, ""): {**push_github("refs/heads/gh-readonly-queue/main/x"), "event_name": "merge_group"},
+            ("pull_request", "refs/pull/7/merge", False, "synchronize"): pr_github(False, "synchronize"),
+            ("pull_request", "refs/pull/7/merge", False, "closed"): pr_github(False, "closed"),
+            ("pull_request", "refs/pull/7/merge", True, "synchronize"): pr_github(True, "synchronize"),
+        }
+        cases, from_yaml = [], []
+        for (ev, ref, fork, act), gh in ev_map.items():
+            for drv in ("none", "worker", "native-preview"):
+                for on_pr, pol, d1, scope, disp in ((True, "pr", False, "", ""), (False, "pr", True, "shared", "dev"), (True, "none", True, "shared", "")):
+                    ins = {"app_name": "app", "dev_driver": drv, "dev_on_pr": on_pr, "preview_policy": pol, "d1_migrations": d1, "d1_lock_scope": scope, "dispatch_target": disp}
+                    cases.append({"event": ev, "ref": ref, "inputs": ins, "runId": "99", "isFork": fork, "prNumber": "7" if ev == "pull_request" else "", "prAction": act})
+                    from_yaml.append(render(v2["concurrency"]["group"], {"github": gh, "inputs": {**v2_def, **ins}}))
+        p = subprocess.run(["node", "--input-type=module", "-e", "const m = await import(process.env.MOD); const fs = await import('node:fs'); console.log(JSON.stringify(JSON.parse(fs.readFileSync(0,'utf8')).map((c)=>m.runLockGroup(c))));"],
+                           input=json.dumps(cases), env={**os.environ, "MOD": "file://" + os.path.abspath(os.path.join(root, "actions/cf-preview/delivery.mjs"))}, capture_output=True, text=True)
+        if p.returncode:
+            raise RuntimeError(f"cannot run runLockGroup: {p.stderr.strip()[-200:]}")
+        for case, yg, jg in zip(cases, from_yaml, json.loads(p.stdout)):
+            if yg != jg:
+                fail(f"{V2}: concurrency group '{yg}' differs from runLockGroup() '{jg}' for {case['event']} {case['inputs']}")
+                break
 
-print(f"workflow structure: {len(WF)} workflows, {'FAILED' if errors else 'clean'}")
-sys.exit(1 if errors else 0)
+        def lock(gh, **ov):
+            return render(v2["concurrency"]["group"], {"github": gh, "inputs": {**v2_def, "app_name": "app_a", **ov}})
+        disp = {**push_github("refs/heads/main"), "event_name": "workflow_dispatch"}
+        ndev = lock(disp, dev_driver="native-preview", dispatch_target="dev")
+        prod = lock(push_github("refs/heads/main"), dev_driver="native-preview")
+        prev7 = lock(pr_github(False, number=7), dev_driver="native-preview", dev_on_pr=False, preview_policy="pr")
+        if ndev != lock({**disp, "run_id": "100"}, dev_driver="native-preview", dispatch_target="dev") or ndev != lock(pr_github(False, number=8), dev_driver="native-preview", dev_on_pr=True, preview_policy="pr"):
+            fail(f"{V2}: Native Dev promotion and same-repo dev_on_pr PRs must serialize")
+        if lock(pr_github(True), dev_driver="native-preview", dev_on_pr=True, preview_policy="pr") in (prod, ndev, prev7, lock({**pr_github(True), "run_id": "100"}, dev_driver="native-preview", dev_on_pr=True)):
+            fail(f"{V2}: fork PR must isolate in a private per-run concurrency group")
+        if prev7 != lock({**pr_github(False, number=7), "run_id": "100"}, dev_driver="none", dev_on_pr=False, preview_policy="pr") or len({prev7, lock(pr_github(False, number=8), dev_on_pr=False, preview_policy="pr"), ndev, prod}) != 4:
+            fail(f"{V2}: Native Branch Preview must serialize per PR and isolate from other PRs/Dev/Prod")
+        if len({prod, lock(push_github(), app_name="app_b")}) != 2 or len({ndev, lock(disp, app_name="app_b", dev_driver="native-preview", dispatch_target="dev")}) != 2:
+            fail(f"{V2}: different apps without shared D1 must stay isolated")
+        d1p, d1d = lock(push_github(), d1_migrations=True, d1_lock_scope="s"), lock(disp, d1_migrations=True, d1_lock_scope="s", dev_driver="native-preview", dispatch_target="dev")
+        if d1p != lock(push_github(), app_name="app_b", d1_migrations=True, d1_lock_scope="s") or d1d != lock(pr_github(False), app_name="app_b", d1_migrations=True, d1_lock_scope="s", dev_driver="native-preview", dev_on_pr=True) or prod == ndev or d1p == d1d:
+            fail(f"{V2}: shared D1 must serialize per Prod vs non-Prod environment class")
+        if lock(disp, dev_driver="native-preview", pipeline_phase="verify", phase_state='{"group":"cfv2-recorded"}') != "cfv2-recorded":
+            fail(f"{V2}: verify call must reuse phase_state.group")
+        if v2["concurrency"].get("queue") != "max" or v2["concurrency"].get("cancel-in-progress", False) is not False:
+            fail(f"{V2}: run-level group must use queue: max and cancel-in-progress: false")
+
+    # ---- MCP post-deploy ----
+    def check_mcp():
+        mcp = WF.get(MCP)
+        if not mcp:
+            fail(f"missing {MCP}")
+            return
+        defs = {**input_defaults(mcp), "mcp_url": "https://mcp.example/mcp", "portal_server_ids": "srv", "portal_url": "https://portal.example/mcp"}
+        def runs(job, upstream="success", github=None, **kw):
+            return job_runs(job, {"github": github or push_github(), "inputs": {**defs, "deploy_target": "production", "deploy_verified": "true", "rollback_result": "", **kw}},
+                            {n: {"result": upstream, "outputs": {}} for n in needs_of(job)})
+        for jid, job in mcp["jobs"].items():
+            if not runs(job):
+                fail(f"_mcp-post-deploy.yml job '{jid}' must run after verified Production delivery")
+            for why, kw in {"the target is a Preview": {"deploy_target": "preview"}, "not verified": {"deploy_verified": "false"}, "rollback ran": {"rollback_result": "restored_verified"},
+                            "event pull_request": {"github": {**pr_github(False), "ref": "refs/heads/main"}}, "ref not main": {"github": push_github("refs/heads/feat")}}.items():
+                if runs(job, **kw):
+                    fail(f"_mcp-post-deploy.yml job '{jid}' must NOT run when {why}")
+            if needs_of(job) and runs(job, upstream="failure"):
+                fail(f"_mcp-post-deploy.yml job '{jid}' must NOT run after failed upstream")
+            if _const_continue_on_error(job) is not False or any(_const_continue_on_error(st) is not False for st in steps_of(job)):
+                fail(f"_mcp-post-deploy.yml job '{jid}' must not continue-on-error")
+        syncing = [(j, job) for j, job in mcp["jobs"].items() if any(uses_action(st, "mcp-portal-sync") for st in steps_of(job))]
+        if len(syncing) != 1:
+            fail(f"_mcp-post-deploy.yml: expected one portal sync job, found {[j for j, _ in syncing]}")
+            return
+        jid, portal = syncing[0]
+        conc = portal.get("concurrency") or {}
+        grp = lambda app, key: render(conc.get("group", ""), {"inputs": {**defs, "app_name": app, "portal_key": key}, "github": push_github()})  # noqa: E731
+        if not grp("a", "p") or grp("a", "p") != grp("b", "p") or grp("a", "p") == grp("a", "q"):
+            fail(f"_mcp-post-deploy.yml job '{jid}': must serialize apps sharing a portal_key and isolate distinct keys")
+        if conc.get("cancel-in-progress") is not False or conc.get("queue") != "max":
+            fail(f"_mcp-post-deploy.yml job '{jid}' must keep cancel-in-progress false and queue max")
+        sync_i = next(i for i, st in enumerate(steps_of(portal)) if uses_action(st, "mcp-portal-sync"))
+        smoke_i = [i for i, st in enumerate(steps_of(portal)) if uses_action(st, "mcp-smoke")]
+        if not smoke_i or sync_i > min(smoke_i):
+            fail("_mcp-post-deploy.yml: capability sync must run BEFORE portal smoke")
+
+    for fn in (check_structure, check_ci_gate, check_credentials, check_runners, check_gating, check_engine,
+               check_checkouts, check_smoke_boundary, check_smoke_env, check_report_names, check_pr_context, check_dev_on_pr, check_lock_group, check_mcp):
+        try:
+            fn()
+        except AssertionError as e:
+            fail(str(e))
+        except Exception as e:
+            fail(f"{fn.__name__}: could not be evaluated ({type(e).__name__}: {e})")
+            traceback.print_exc()
+    return list(dict.fromkeys(errors)), len(WF)
+
+
+def main():
+    errors, count = check_repo(sys.argv[1] if len(sys.argv) > 1 else ".")
+    for e in errors:
+        print("FAIL", e)
+    print(f"workflow structure: {count} workflows, {'FAILED' if errors else 'clean'}")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
