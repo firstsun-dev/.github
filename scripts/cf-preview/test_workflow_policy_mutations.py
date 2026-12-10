@@ -25,6 +25,7 @@ CI = ".github/workflows/_cf-worker-ci.yml"
 DELIVERY = ".github/workflows/_cf-worker-delivery.yml"
 MCP = ".github/workflows/_mcp-post-deploy.yml"
 ACTION = "actions/cf-deploy/action.yml"
+IMAGE = ".github/workflows/_build-image.yml"
 
 
 def call(d):
@@ -272,6 +273,29 @@ class Mutations(unittest.TestCase):
             ("routing overrides a custom pool", DELIVERY, runs_on("rollback", any_runner), "must be the caller runner"),
             ("the plan step loses the caller runner", CI, lambda d: d["jobs"]["plan"]["steps"][step(d["jobs"]["plan"], uses="cf-tools") + 1]["env"].pop("RUNNER"), "must be the caller runner"),
             ("routing evaluated before the fork guard", DELIVERY, runs_on("deploy", "${{ inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}"), "for a FORK pull request"),
+        ])
+
+    def test_fail_build_image_contracts(self):
+        def job(d):
+            return d["jobs"]["build"]
+
+        def build_with(d):
+            return job(d)["steps"][step(job(d), uses="docker/build-push-action")]["with"]
+
+        def login(d):
+            return [st for st in job(d)["steps"] if str(st.get("uses", "")).startswith("docker/login-action")]
+
+        hosted_when_fork = "github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04'"
+        self.check_cases([
+            ("fork reaches self-hosted", IMAGE, lambda d: job(d).update({"runs-on": "ci-heavy"}), "for a fork pull_request; must be 'ubuntu-24.04'"),
+            ("pull_request only guard", IMAGE, lambda d: job(d).update({"runs-on": "${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'ci-heavy' }}"}), "fork pull_request_target"),
+            ("fork on an unapproved hosted label", IMAGE, lambda d: job(d).update({"runs-on": job(d)["runs-on"].replace("ubuntu-24.04", "ubuntu-latest")}), "must be 'ubuntu-24.04'"),
+            ("standard runner", IMAGE, lambda d: job(d).update({"runs-on": job(d)["runs-on"].replace("ci-heavy", "ci-standard")}), "must be 'ci-heavy'"),
+            ("caller picks the runner", IMAGE, lambda d: job(d).update({"runs-on": "${{ " + hosted_when_fork + " || inputs.runner || 'ci-heavy' }}"}), "runner is chosen here"),
+            ("fork can push", IMAGE, lambda d: build_with(d).update(push="${{ inputs.push }}"), "must not push for a fork"),
+            ("fork logs in", IMAGE, lambda d: [st.pop("if", None) for st in login(d)], "must not (log in|receive secrets)"),
+            ("secret reaches a fork build", IMAGE, lambda d: build_with(d).update({"build-args": "T=${{ secrets.REGISTRY_PASSWORD }}"}), "must not receive secrets"),
+            ("checkout persists the token", IMAGE, lambda d: job(d)["steps"][step(job(d), uses="actions/checkout")]["with"].pop("persist-credentials"), "persist-credentials"),
         ])
 
     def test_unsupported_expression_fails_closed(self):

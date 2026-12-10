@@ -1,0 +1,205 @@
+name: Reusable - Build Image
+
+# Builds one container image and pushes it. Usage and limits: docs/build-image.md.
+# The runner is chosen HERE, never by a caller: `ci-heavy` for trusted events. A fork pull request runs only on the approved
+# GitHub-hosted runner (ubuntu-24.04), receives no secrets and never pushes. check-workflows.py enforces both.
+
+on:
+  workflow_call:
+    inputs:
+      image:
+        description: "Image name without tag, e.g. ghcr.io/org/app. A name without a registry host is prefixed with the REGISTRY_URL secret."
+        required: true
+        type: string
+      platforms:
+        description: "Comma-separated target platforms"
+        type: string
+        default: "linux/amd64"
+      context:
+        description: "Build context, relative to the repository root"
+        type: string
+        default: "."
+      file:
+        description: "Dockerfile, relative to the repository root (default: <context>/Dockerfile)"
+        type: string
+        default: ""
+      build-args:
+        description: "Build arguments, one NAME=value per line (not for secrets: they are recorded in the image)"
+        type: string
+        default: ""
+      tags:
+        description: "Tags, one per line (a plain value, or a docker/metadata-action rule)"
+        type: string
+        default: |
+          type=raw,value=latest,enable={{is_default_branch}}
+          type=sha,format=short
+      push:
+        description: "Push the image. Ignored (never pushes) for a fork pull request."
+        type: boolean
+        default: true
+    secrets:
+      REGISTRY_URL:
+        description: "Private registry host: prefixes a host-less `image` and enables its ghcr-cache mirror"
+        required: false
+      REGISTRY_USERNAME:
+        required: false
+      REGISTRY_PASSWORD:
+        required: false
+    outputs:
+      digest:
+        description: "Digest of the pushed image (sha256:...); empty when nothing was pushed"
+        value: ${{ jobs.build.outputs.digest }}
+
+jobs:
+  build:
+    name: Build
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'ci-heavy' }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.plan.outputs.push == 'true' && steps.build.outputs.digest || '' }}
+    env:
+      # False for any pull-request event whose head is another (or a deleted) repository. Gates every secret and the push.
+      TRUSTED: ${{ !github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository }}
+      # No GitHub Actions artifacts or build-record summary: the builder is already gone when the post hooks run.
+      DOCKER_BUILD_SUMMARY: "false"
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
+      # `secrets` cannot be read in a step `if`.
+      HAS_REGISTRY_LOGIN: ${{ secrets.REGISTRY_USERNAME != '' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        env:
+          IMAGE: ${{ inputs.image }}
+          PLATFORMS: ${{ inputs.platforms }}
+          PUSH: ${{ inputs.push }}
+          REGISTRY_URL: ${{ env.TRUSTED == 'true' && secrets.REGISTRY_URL || '' }}
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          has_host() { case "${1%%/*}" in *.*|*:*|localhost) [ "$1" != "${1%%/*}" ] ;; *) return 1 ;; esac; }
+          image="$(printf '%s' "$IMAGE" | tr '[:upper:]' '[:lower:]')"
+          case "${image##*/}" in ""|*:*|*@*) fail "image must be a name without a tag or digest" ;; esac
+          url="${REGISTRY_URL%/}"
+          if ! has_host "$image" && [ -n "$url" ]; then image="$url/$image"; fi
+          push=false
+          if [ "$PUSH" = true ] && [ "$TRUSTED" = true ]; then push=true; fi
+          registry=""
+          if has_host "$image"; then registry="${image%%/*}"; fi
+          if [ "$push" = true ] && [ -z "$registry" ]; then fail "image has no registry host: name one in image, or pass the REGISTRY_URL secret"; fi
+
+          platforms="$(printf '%s' "$PLATFORMS" | tr ',\n' '  ' | xargs -n1 | paste -sd, -)"
+          [ -n "$platforms" ] || fail "platforms is empty"
+          qemu="$(printf '%s' "$platforms" | tr ',' '\n' | awk -F/ '$2 != "amd64" { print $2 }' | sort -u | paste -sd, -)"
+
+          {
+            echo "image=$image"
+            echo "registry=$registry"
+            echo "platforms=$platforms"
+            echo "qemu=$qemu"
+            echo "push=$push"
+            # ghcr.io base layers come through the registry's `ghcr-cache` proxy project; BuildKit falls back to ghcr.io.
+            if [ -n "$url" ]; then printf 'buildkitd<<EOT\n[registry."ghcr.io"]\n  mirrors = ["%s/ghcr-cache"]\nEOT\n' "$url"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Isolate Docker client config
+        id: docker-config
+        # The self-hosted runners mount their config.json read-only, so `docker login` needs a private directory.
+        run: |
+          dir="$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX")"
+          echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
+
+      - name: Set up QEMU
+        if: steps.plan.outputs.qemu != ''
+        uses: docker/setup-qemu-action@v4
+        with:
+          platforms: ${{ steps.plan.outputs.qemu }}
+          cache-image: false
+
+      - name: Set up Docker Buildx
+        id: buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          # The cleanup step removes the builder: a post hook would look for it in the already deleted DOCKER_CONFIG.
+          cleanup: false
+          cache-binary: false
+          buildkitd-config-inline: ${{ steps.plan.outputs.buildkitd }}
+
+      - name: Log in to ghcr.io
+        if: env.TRUSTED == 'true' && steps.plan.outputs.registry == 'ghcr.io'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+          logout: false
+
+      - name: Log in to the private registry
+        if: env.TRUSTED == 'true' && steps.plan.outputs.registry != '' && steps.plan.outputs.registry != 'ghcr.io' && env.HAS_REGISTRY_LOGIN == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ steps.plan.outputs.registry }}
+          username: ${{ secrets.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_PASSWORD }}
+          logout: false
+
+      - name: Image metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.plan.outputs.image }}
+          tags: ${{ inputs.tags }}
+
+      - name: Build and push
+        id: build
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.file }}
+          build-args: ${{ inputs.build-args }}
+          platforms: ${{ steps.plan.outputs.platforms }}
+          push: ${{ steps.plan.outputs.push == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # Inline cache only: a `type=gha` export took about 20 minutes on the self-hosted uplink.
+          cache-from: ${{ env.TRUSTED == 'true' && format('type=registry,ref={0}:latest', steps.plan.outputs.image) || '' }}
+          cache-to: ${{ steps.plan.outputs.push == 'true' && 'type=inline' || '' }}
+          provenance: false
+          sbom: false
+
+      - name: Assert every requested platform is in the manifest
+        id: assert
+        if: steps.plan.outputs.push == 'true'
+        env:
+          REF: ${{ steps.plan.outputs.image }}@${{ steps.build.outputs.digest }}
+          PLATFORMS: ${{ steps.plan.outputs.platforms }}
+        run: |
+          raw="$(docker buildx imagetools inspect "$REF" --raw)"
+          if jq -e 'has("manifests")' <<<"$raw" >/dev/null; then
+            found="$(jq -r '.manifests[].platform | [.os, .architecture, .variant // empty] | join("/")' <<<"$raw")"
+          else
+            # One platform and no attestations: the digest is a plain image manifest, its platform is in the image config.
+            found="$(docker buildx imagetools inspect "$REF" --format '{{json .Image}}' | jq -r '[.os, .architecture, .variant // empty] | join("/")')"
+          fi
+          found="$(printf '%s\n' "$found" | sed 's#/arm64/v8$#/arm64#')"
+          echo "platforms in $REF: $(paste -sd' ' - <<<"$found")"
+          for want in ${PLATFORMS//,/ }; do
+            want="${want%/v8}"
+            # A request without a variant (linux/arm) accepts any variant of that architecture.
+            if [[ "$want" == */*/* ]]; then match="$(grep -Fx "$want" <<<"$found" || true)"; else match="$(grep -E "^$want(/|$)" <<<"$found" || true)"; fi
+            [ -n "$match" ] || { echo "::error::missing platform $want"; exit 1; }
+          done
+
+      - name: Remove the builder and the Docker client config
+        id: cleanup
+        if: always()
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          if [ -n "${BUILDER:-}" ]; then docker buildx rm "$BUILDER" || echo "::warning::could not remove builder $BUILDER"; fi
+          if [ -n "${DOCKER_CONFIG:-}" ]; then rm -rf -- "$DOCKER_CONFIG"; fi

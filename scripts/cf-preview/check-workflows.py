@@ -28,6 +28,8 @@ V2 = ".github/workflows/_cf-worker-v2.yml"
 CI = ".github/workflows/_cf-worker-ci.yml"
 DELIVERY = ".github/workflows/_cf-worker-delivery.yml"
 MCP = ".github/workflows/_mcp-post-deploy.yml"
+BUILD_IMAGE = ".github/workflows/_build-image.yml"
+IMAGE_RUNNER, IMAGE_FORK_RUNNER = "ci-heavy", "ubuntu-24.04"
 ACTION = "actions/cf-deploy/action.yml"
 STAGES_JS = "actions/cf-preview/stages.mjs"
 SHA, HEAD_SHA = "1" * 40, "2" * 40
@@ -938,8 +940,92 @@ def check_repo(root="."):
         if not smoke_i or sync_i > min(smoke_i):
             fail("_mcp-post-deploy.yml: capability sync must run BEFORE portal smoke")
 
+    # ---- reusable image build: runner chosen here, fork pull requests stay hosted, secretless and push-less ----
+    def check_build_image():
+        wf = load(BUILD_IMAGE)
+        jobs = wf["jobs"]
+        sec = {n: f"<<SECRET:{n}>>" for n in (call(wf).get("secrets") or {})}
+        defs = {**input_defaults(wf), "image": "ghcr.io/o/app"}
+
+        def pr(fork, event="pull_request"):
+            return {**pr_github(fork), "event_name": event}
+
+        deleted_fork = pr(True)
+        deleted_fork["event"]["pull_request"]["head"]["repo"] = None
+        untrusted = {"fork pull_request": pr(True), "fork pull_request_target": pr(True, "pull_request_target"), "fork PR whose head repository was deleted": deleted_fork}
+        trusted = {"main push": push_github(), "same-repo PR": pr(False), "workflow_dispatch": {**push_github(), "event_name": "workflow_dispatch"}}
+
+        for jid, job in jobs.items():
+            chosen = sorted(r for r in references(str(job.get("runs-on"))) if r.split(".")[0] in ("inputs", "vars", "secrets"))
+            if chosen:
+                fail(f"{BUILD_IMAGE}: job '{jid}' runner is chosen here, runs-on must not read {chosen}")
+            for want, cases in ((IMAGE_FORK_RUNNER, untrusted), (IMAGE_RUNNER, trusted)):
+                for why, gh in cases.items():
+                    got = render(job.get("runs-on"), {"github": gh, "inputs": defs, "vars": {}})
+                    if got != want:
+                        fail(f"{BUILD_IMAGE}: job '{jid}' runs-on {got!r} for a {why}; must be {want!r}")
+
+        builds = [(j, job) for j, job in jobs.items() if any(str(st.get("uses", "")).startswith("docker/build-push-action@") for st in steps_of(job))]
+        if len(builds) != 1:
+            fail(f"{BUILD_IMAGE}: expected one job running docker/build-push-action, found {[j for j, _ in builds]}")
+            return
+        jid, job = builds[0]
+        build = next(st for st in steps_of(job) if str(st.get("uses", "")).startswith("docker/build-push-action@"))
+        planners = {r.split(".")[1] for r in refs_in(build.get("with")) if r.startswith("steps.")}
+        planners &= {st.get("id") for st in steps_of(job) if "run" in st}
+        if len(planners) != 1:
+            fail(f"{BUILD_IMAGE}: expected one script step planning the build, found {sorted(planners)}")
+            return
+
+        def executed(gh):
+            """What every step that would run receives: the planning script really runs, everything else is only rendered."""
+            ctx = {"github": gh, "inputs": defs, "secrets": sec, "vars": {}, "steps": {}, "needs": {}, "env": {}, "runner": {"temp": "/tmp"}, "_status": "success"}
+            ctx["env"] = {k: to_env(v) for k, v in rendered({**(wf.get("env") or {}), **(job.get("env") or {})}, ctx).items()}
+            seen = []
+            for st in steps_of(job):
+                if not condition(st.get("if"), ctx):
+                    continue
+                env, with_ = rendered(st.get("env"), ctx), rendered(st.get("with"), ctx)
+                run = to_env(render(st.get("run", ""), ctx))
+                seen.append((st, env, with_, run))
+                if st.get("id") in planners:
+                    with tempfile.TemporaryDirectory() as tmp:
+                        out = os.path.join(tmp, "out")
+                        Path(out).write_text("")
+                        p = subprocess.run(["bash", "-eo", "pipefail", "-c", run], cwd=tmp, capture_output=True, text=True, timeout=30,
+                                           env={"PATH": os.environ["PATH"], "HOME": tmp, "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": out, "GITHUB_ENV": os.path.join(tmp, "env"),
+                                                **ctx["env"], **{k: to_env(v) for k, v in env.items()}})
+                        if p.returncode:
+                            raise AssertionError(f"{BUILD_IMAGE}: step '{st['id']}' failed: {(p.stderr + p.stdout).strip()[-300:]}")
+                        ctx["steps"][st["id"]] = {"outputs": dict(line.split("=", 1) for line in Path(out).read_text().splitlines() if "=" in line), "outcome": "success"}
+            return seen
+
+        def pushes(seen):
+            return [to_env(w.get("push")) for st, _, w, _ in seen if str(st.get("uses", "")).startswith("docker/build-push-action@")]
+
+        def leaked(seen):
+            text = json.dumps([[env, with_, run] for _, env, with_, run in seen], default=str)
+            return sorted(set(re.findall(r"<<SECRET:[^>]+>>", text)))
+
+        own = executed(push_github())
+        if pushes(own) != ["true"]:
+            fail(f"{BUILD_IMAGE}: a trusted push event must push (push={pushes(own)})")
+        ghcr_secrets = leaked(own)
+        for why, gh in untrusted.items():
+            seen = executed(gh)
+            if pushes(seen) != ["false"]:
+                fail(f"{BUILD_IMAGE}: must not push for a {why} (push={pushes(seen)})")
+            if leaked(seen):
+                fail(f"{BUILD_IMAGE}: a {why} must not receive secrets or the token: {leaked(seen)}")
+            if any(str(st.get("uses", "")).startswith("docker/login-action@") for st, _, _, _ in seen):
+                fail(f"{BUILD_IMAGE}: must not log in to a registry for a {why}")
+        if not ghcr_secrets:
+            fail(f"{BUILD_IMAGE}: a trusted push must receive registry credentials (detector would be blind)")
+        if any(st.get("with", {}).get("persist-credentials") is not False for st in steps_of(job) if is_checkout(st)):
+            fail(f"{BUILD_IMAGE}: job '{jid}' checkout must set persist-credentials: false")
+
     for fn in (check_structure, check_ci_gate, check_credentials, check_runners, check_gating, check_engine,
-               check_checkouts, check_smoke_boundary, check_smoke_env, check_report_names, check_pr_context, check_dev_on_pr, check_lock_group, check_mcp):
+               check_checkouts, check_smoke_boundary, check_smoke_env, check_report_names, check_pr_context, check_dev_on_pr, check_lock_group, check_mcp, check_build_image):
         try:
             fn()
         except AssertionError as e:
