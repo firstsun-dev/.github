@@ -72,29 +72,27 @@ export const APPROVED_HOSTED_RUNNERS = [HOSTED_RUNNER];
 
 /**
  * Stage-based resource routing. Callers describe workloads, never capacity: the engine knows which of ITS stages are heavy (E2E: setup,
- * test build and browser run) and which are standard (everything else). OFF until the Actions variable CI_STAGE_ROUTING is `v1`, which
- * the infrastructure side sets only after runners carry these labels (docs/cf-worker-v2.md). Only the default fleet label is remapped: a
+ * test build and browser run) and which are standard (everything else). Always on: a caller sets nothing, and runners
+ * must carry these labels before a ref with this code is used (docs/cf-worker-v2.md). Only the default fleet label is remapped: a
  * custom pool, a GitHub-hosted label and a fork PR are never touched. The `runs-on` expressions of the workflows are the YAML twin of
  * this function (pinned by check-workflows.py). Comparisons ignore case, like GitHub expressions and runner labels.
  */
-export const ROUTING_ON = 'v1';
 export const DEFAULT_FLEET = 'linux';
 export const RUNNER_CLASSES = { standard: 'ci-standard', heavy: 'ci-heavy' };
-export function runnerFor({ event, isFork, runner, routing = '', stageClass = 'standard' }) {
+export function runnerFor({ event, isFork, runner, stageClass = 'standard' }) {
   if (event === 'pull_request' && isFork) {
     if (!APPROVED_HOSTED_RUNNERS.includes(HOSTED_RUNNER)) throw new Error('no approved GitHub-hosted runner for an untrusted fork pull request; refusing to run it');
     return HOSTED_RUNNER;
   }
-  const routed = String(routing).toLowerCase() === ROUTING_ON && String(runner).toLowerCase() === DEFAULT_FLEET;
-  return routed ? RUNNER_CLASSES[stageClass] : runner;
+  return String(runner).toLowerCase() === DEFAULT_FLEET ? RUNNER_CLASSES[stageClass] : runner;
 }
 
 /** Everything the CI workflow needs from its inputs, validated. Throws on any invalid configuration. */
-export function planCi({ event, ref, isFork = false, verifyTasks = '', testTasks = '', e2eCmd = '', runner = 'linux', devOnPr = false, routing = '' }) {
+export function planCi({ event, ref, isFork = false, verifyTasks = '', testTasks = '', e2eCmd = '', runner = 'linux', devOnPr = false }) {
   const verify = parseTasks(verifyTasks, 'verify_tasks');
   const test = parseTasks(testTasks, 'test_tasks');
   const route = routeEvent({ event, ref });
-  const pick = (stageClass) => runnerFor({ event, isFork, runner, routing, stageClass });
+  const pick = (stageClass) => runnerFor({ event, isFork, runner, stageClass });
   const e2e = Boolean(String(e2eCmd).trim());
   return {
     stages: route.stages, reason: route.reason, runner: pick('standard'), e2e_runner: pick('heavy'), target_env: ciTargetEnv({ event, ref, isFork, devOnPr }),
@@ -127,7 +125,7 @@ export function planOutputs(env) {
   const flag = (k) => env[k] === 'true';
   const p = planCi({
     event: env.EVENT, ref: env.REF, isFork: flag('IS_FORK'), verifyTasks: env.VERIFY_TASKS, testTasks: env.TEST_TASKS, e2eCmd: env.E2E_CMD,
-    runner: env.RUNNER || DEFAULT_FLEET, devOnPr: flag('DEV_ON_PR'), routing: env.ROUTING || '',
+    runner: env.RUNNER || DEFAULT_FLEET, devOnPr: flag('DEV_ON_PR'),
   });
   const outputs = {
     stages: p.stages.join(','), runner: p.runner, e2e_runner: p.e2e_runner, target_env: p.target_env,

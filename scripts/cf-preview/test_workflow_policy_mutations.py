@@ -262,16 +262,16 @@ class Mutations(unittest.TestCase):
         def runs_on(jid, value):
             return lambda d: d["jobs"][jid].update({"runs-on": value})
 
-        always_on = "${{ inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}"
-        any_runner = "${{ vars.CI_STAGE_ROUTING == 'v1' && 'ci-standard' || inputs.runner }}"
+        any_runner = "${{ inputs.runner != '' && 'ci-standard' || inputs.runner }}"
+        opt_in = "${{ vars.CI_STAGE_ROUTING == 'v1' && inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}"
         self.check_cases([
             ("E2E routed as standard", CI, runs_on("e2e", "${{ needs.plan.outputs.runner }}"), "must be the heavy class"),
             ("verify routed as heavy", CI, runs_on("verify", "${{ needs.plan.outputs.e2e_runner }}"), "must be the standard class"),
-            ("a job ignores the routing switch", V2, runs_on("migration", "${{ inputs.runner }}"), "must be the standard class"),
-            ("routing active without the variable", V2, runs_on("release", always_on), "must be the caller runner"),
+            ("a job is not routed", V2, runs_on("migration", "${{ inputs.runner }}"), "must be the standard class"),
+            ("routing needs a caller-side variable", V2, runs_on("release", opt_in), "must be the standard class"),
             ("routing overrides a custom pool", DELIVERY, runs_on("rollback", any_runner), "must be the caller runner"),
-            ("the plan step never receives the variable", CI, lambda d: d["jobs"]["plan"]["steps"][step(d["jobs"]["plan"], uses="cf-tools") + 1]["env"].pop("ROUTING"), "must be the (standard|heavy) class"),
-            ("routing evaluated before the fork guard", DELIVERY, runs_on("deploy", "${{ vars.CI_STAGE_ROUTING == 'v1' && 'ci-standard' || inputs.runner }}"), "for a FORK pull request"),
+            ("the plan step loses the caller runner", CI, lambda d: d["jobs"]["plan"]["steps"][step(d["jobs"]["plan"], uses="cf-tools") + 1]["env"].pop("RUNNER"), "must be the caller runner"),
+            ("routing evaluated before the fork guard", DELIVERY, runs_on("deploy", "${{ inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}"), "for a FORK pull request"),
         ])
 
     def test_unsupported_expression_fails_closed(self):

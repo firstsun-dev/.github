@@ -440,13 +440,12 @@ def check_repo(root="."):
         fork_jobs = [(CI, j) for j in ci["jobs"]] + [(DELIVERY, the_job(dlv, s, lbl)[0]) for s, lbl in (("publish", "Deploy"), ("app-smoke", "App Smoke"))]
         every_job = [(path, j) for path, wf in WF.items() for j, job in wf["jobs"].items() if "runs-on" in job and path != MCP]
 
-        routings = (None, "", "off", "v1")
         runners = ("linux", "attacker-label", "ubuntu-latest")
-        scenarios = [(r, label, fork) for r in routings for label in runners for fork in (True, False)]
+        scenarios = [(label, fork) for label in runners for fork in (True, False)]
 
-        def context(path, routing, label, fork):
+        def context(path, label, fork):
             inputs = {**input_defaults(WF[path]), **{k: "" for k in ("verify_tasks", "test_tasks")}, "runner": label}
-            return {"github": pr_github(fork), "inputs": inputs, "vars": {} if routing is None else {"CI_STAGE_ROUTING": routing}}
+            return {"github": pr_github(fork), "inputs": inputs, "vars": {}}
 
         envs = [{k: to_env(v) for k, v in rendered(plan_step.get("env"), context(CI, *sc)).items()} for sc in scenarios]
         code = ("const m = await import(process.env.MOD); const fs = await import('node:fs');"
@@ -461,20 +460,20 @@ def check_repo(root="."):
         approved, classes = res["approved"], res["classes"]
 
         bad = {}
-        for (routing, label, fork), plan in zip(scenarios, res["plans"]):
-            step_ctx = {**context(CI, routing, label, fork), "steps": {plan_step["id"]: {"outputs": {k: to_env(v) for k, v in plan.items()}}}}
+        for (label, fork), plan in zip(scenarios, res["plans"]):
+            step_ctx = {**context(CI, label, fork), "steps": {plan_step["id"]: {"outputs": {k: to_env(v) for k, v in plan.items()}}}}
             needs = {plan_id: {"result": "success", "outputs": rendered(ci["jobs"][plan_id].get("outputs"), step_ctx)}}
             for path, jid in (fork_jobs if fork else every_job):
-                got = render(WF[path]["jobs"][jid].get("runs-on"), {**context(path, routing, label, fork), "needs": needs if path == CI else {}})
+                got = render(WF[path]["jobs"][jid].get("runs-on"), {**context(path, label, fork), "needs": needs if path == CI else {}})
                 klass = "heavy" if (path, jid) in heavy else "standard"
                 if fork:
                     if not (isinstance(got, str) and got in approved):
                         bad.setdefault((path, jid), f"runs-on {got!r} for a FORK pull request; must be {approved}")
                     continue
-                want = classes[klass] if routing == "v1" and label == "linux" else label
+                want = classes[klass] if label == "linux" else label
                 if got != want:
                     why = "the caller runner" if want == label else f"the {klass} class"
-                    bad.setdefault((path, jid), f"runs-on {got!r} with CI_STAGE_ROUTING={routing!r}, inputs.runner={label!r}; must be {why} {want!r}")
+                    bad.setdefault((path, jid), f"runs-on {got!r} with inputs.runner={label!r}; must be {why} {want!r}")
         for (path, jid), msg in bad.items():
             fail(f"{path}: job '{jid}' {msg}")
         if len(heavy) != 1:
