@@ -340,7 +340,8 @@ on:
         default: ''
       runner:
         description: >
-          Runner label of every job of the caller's own events. It MUST be an EPHEMERAL pool (one job per machine, nothing survives the job): a same-repository PR runs its Build and the
+          Runner label of every job of the caller's own events. The default `linux` is split into resource classes by the engine when the Actions variable
+          CI_STAGE_ROUTING is `v1` (E2E -> ci-heavy, everything else -> ci-standard; off by default). It MUST be an EPHEMERAL pool (one job per machine, nothing survives the job): a same-repository PR runs its Build and the
           credential-free App Smoke on it, next to Verify / Test. Only a fork PR is pinned to a GitHub-hosted runner (the engine cannot verify that a label is ephemeral).
         type: string
         default: linux
@@ -433,7 +434,7 @@ jobs:
   plan:
     name: Delivery Plan
     if: inputs.pipeline_phase == 'verify' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (inputs.preview_policy == 'pr' || (inputs.dev_on_pr && inputs.dev_driver != 'none'))) || github.event_name == 'workflow_dispatch' || inputs.dispatch_target != ''
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ vars.CI_STAGE_ROUTING == 'v1' && inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 10
     outputs:
       has_delivery: ${{ steps.plan.outputs.has_delivery }}
@@ -506,7 +507,7 @@ jobs:
     name: Migrate
     needs: [plan, ci]
     if: always() && inputs.pipeline_phase != 'verify' && needs.plan.result == 'success' && needs.plan.outputs.has_migrations == 'true' && needs.ci.result == 'success' && needs.ci.outputs.validation == 'passed'
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ vars.CI_STAGE_ROUTING == 'v1' && inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 45
     environment:
       name: ${{ fromJSON(needs.plan.outputs.migration || '{}').environment }}
@@ -612,7 +613,7 @@ jobs:
     name: Release
     needs: [plan, delivery]
     if: always() && inputs.release_cmd != '' && github.ref == 'refs/heads/main' && github.event_name == 'push' && needs.plan.outputs.target == 'production' && inputs.pipeline_phase != 'deploy' && needs.delivery.result == 'success' && fromJSON(needs.delivery.outputs.smoke_json || '{}').deployed_and_verified == 'true' && needs.delivery.outputs.rollback_result == ''
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ vars.CI_STAGE_ROUTING == 'v1' && inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 20
     permissions:
       contents: write

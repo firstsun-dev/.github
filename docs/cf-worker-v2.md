@@ -38,6 +38,49 @@ Targets: `production`, `preview`, `dev`. Drivers: `worker` (production, or a rea
 A manual dispatch can never deploy Production; no automatic event ever reaches the stable Dev. Caller triggers: `push`, `pull_request`
 (`opened, synchronize, reopened, closed`), `workflow_dispatch` (when Dev is enabled), `merge_group` (when a merge queue is required).
 
+## Runner resource classes (stage-based routing)
+
+Callers describe workloads (task lists, E2E commands), never capacity. The engine knows which of its own stages are heavy, so there is no
+caller input for it. Routing is **off** until the Actions variable `CI_STAGE_ROUTING` is `v1`; unset or any other value keeps every job on
+`runner`, exactly as before.
+
+| Class | Label | Jobs |
+| --- | --- | --- |
+| Heavy | `ci-heavy` | `E2E` (E2E setup, E2E test build, browser tests; every variant) |
+| Standard | `ci-standard` | everything else: Stage Selection, Verify, Test, Gate, Delivery Plan, Migrate, Deploy (build + publish), App Smoke, Smoke, Rollback, Release, Preview lifecycle |
+
+With the variable on, only the default fleet label is remapped (`runner: linux`, passed or defaulted). A custom pool, a GitHub-hosted label
+and a fork PR (`ubuntu-24.04`) are unchanged. Classification is by stage, not by reading commands: a `test_tasks` or `smoke_cmd` that starts
+a browser still runs as Standard. Not routed: `_cf-worker-preview-gc.yml` and the workflows outside the Worker engine.
+
+### Label contract (infrastructure side, before activation)
+
+1. `ci-standard` and `ci-heavy` are **added**; the existing labels, `linux` included, stay (unrouted workflows keep using them).
+2. The classes differ in memory / CPU limits only. Both keep the same image: Node 24, pnpm, `/cache`, Playwright browsers in
+   `/opt/playwright-browsers`, Docker, `jq`, `gh`, runner >= 2.336.0. Smoke commands may start a browser on a Standard runner.
+3. Both stay ephemeral (one job per machine): a same-repository PR builds on them.
+4. Each label has at least one online runner that the calling repository's runner group may use. A job whose label has no runner just
+   waits, and fails after 24 hours.
+5. The Standard memory limit fits the application **build** (Verify build tasks and Deploy run there) and the heaviest `test_tasks`;
+   size it from measurements.
+
+A safe order: add **both** labels to all runners, activate and verify (routing is then a no-op for placement), then split the labels
+(for example 7 Standard + 3 Heavy) and the limits.
+
+### Activate, verify, roll back
+
+* **Activate**: set the repository variable `CI_STAGE_ROUTING=v1`, one repository at a time (canary first: `cf-v2-scratch-caller`).
+  The organization is on GitHub Free, where **organization variables do not reach private repositories**, so an organization variable
+  covers public repositories only. No caller workflow changes; the caller's pinned ref must contain this feature. A repository value
+  overrides an organization value, so `off` opts one repository out.
+* **Verify**: run a same-repository PR with E2E and a push to `main`, then compare each job's labels:
+  `gh api repos/<owner>/<repo>/actions/runs/<run_id>/jobs --jq '.jobs[]|[.name,(.labels|join(",")),.runner_name]|@tsv'`.
+  `E2E` shows `ci-heavy`, the others `ci-standard`; a fork PR still shows `ubuntu-24.04`.
+* **Roll back**: delete the variable (or set `off`); new runs use `linux` again. Keep both labels on the runners until queued runs have
+  drained, so nothing already scheduled is stranded. Do not cancel a Production run to move it.
+* **Side effect to watch**: a run holds its run-level concurrency group while jobs wait for a runner, so a small Heavy pool also lengthens
+  how long a `dev_on_pr` run holds the shared-Dev group.
+
 ## Inputs that define behavior
 
 ```yaml

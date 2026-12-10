@@ -69,23 +69,35 @@ export function ciTargetEnv({ event, ref = '', isFork = false, devOnPr = false }
  */
 export const HOSTED_RUNNER = 'ubuntu-24.04';
 export const APPROVED_HOSTED_RUNNERS = [HOSTED_RUNNER];
-export function runnerFor({ event, isFork, runner }) {
+
+/**
+ * Stage-based resource routing. Callers describe workloads, never capacity: the engine knows which of ITS stages are heavy (E2E: setup,
+ * test build and browser run) and which are standard (everything else). OFF until the Actions variable CI_STAGE_ROUTING is `v1`, which
+ * the infrastructure side sets only after runners carry these labels (docs/cf-worker-v2.md). Only the default fleet label is remapped: a
+ * custom pool, a GitHub-hosted label and a fork PR are never touched. The `runs-on` expressions of the workflows are the YAML twin of
+ * this function (pinned by check-workflows.py). Comparisons ignore case, like GitHub expressions and runner labels.
+ */
+export const ROUTING_ON = 'v1';
+export const DEFAULT_FLEET = 'linux';
+export const RUNNER_CLASSES = { standard: 'ci-standard', heavy: 'ci-heavy' };
+export function runnerFor({ event, isFork, runner, routing = '', stageClass = 'standard' }) {
   if (event === 'pull_request' && isFork) {
     if (!APPROVED_HOSTED_RUNNERS.includes(HOSTED_RUNNER)) throw new Error('no approved GitHub-hosted runner for an untrusted fork pull request; refusing to run it');
     return HOSTED_RUNNER;
   }
-  return runner;
+  const routed = String(routing).toLowerCase() === ROUTING_ON && String(runner).toLowerCase() === DEFAULT_FLEET;
+  return routed ? RUNNER_CLASSES[stageClass] : runner;
 }
 
 /** Everything the CI workflow needs from its inputs, validated. Throws on any invalid configuration. */
-export function planCi({ event, ref, isFork = false, verifyTasks = '', testTasks = '', e2eCmd = '', runner = 'linux', devOnPr = false }) {
+export function planCi({ event, ref, isFork = false, verifyTasks = '', testTasks = '', e2eCmd = '', runner = 'linux', devOnPr = false, routing = '' }) {
   const verify = parseTasks(verifyTasks, 'verify_tasks');
   const test = parseTasks(testTasks, 'test_tasks');
   const route = routeEvent({ event, ref });
-  const picked = runnerFor({ event, isFork, runner });
+  const pick = (stageClass) => runnerFor({ event, isFork, runner, routing, stageClass });
   const e2e = Boolean(String(e2eCmd).trim());
   return {
-    stages: route.stages, reason: route.reason, runner: picked, target_env: ciTargetEnv({ event, ref, isFork, devOnPr }),
+    stages: route.stages, reason: route.reason, runner: pick('standard'), e2e_runner: pick('heavy'), target_env: ciTargetEnv({ event, ref, isFork, devOnPr }),
     verify, test, e2e,
     run_verify: route.stages.includes('verify') && verify.length > 0,
     run_test: route.stages.includes('test') && test.length > 0,
@@ -110,6 +122,21 @@ export function gateVerdict({ planOk, expected, results }) {
   return { passed: errors.length === 0, errors };
 }
 
+/** The CI plan step: its environment -> the `$GITHUB_OUTPUT` records (and the diagnostic summary). */
+export function planOutputs(env) {
+  const flag = (k) => env[k] === 'true';
+  const p = planCi({
+    event: env.EVENT, ref: env.REF, isFork: flag('IS_FORK'), verifyTasks: env.VERIFY_TASKS, testTasks: env.TEST_TASKS, e2eCmd: env.E2E_CMD,
+    runner: env.RUNNER || DEFAULT_FLEET, devOnPr: flag('DEV_ON_PR'), routing: env.ROUTING || '',
+  });
+  const outputs = {
+    stages: p.stages.join(','), runner: p.runner, e2e_runner: p.e2e_runner, target_env: p.target_env,
+    run_verify: p.run_verify, run_test: p.run_test, run_e2e: p.run_e2e,
+    verify_tasks: JSON.stringify(p.verify), test_tasks: JSON.stringify(p.test),
+  };
+  return { outputs, summary: `CI plan: ${p.reason}; verify=${p.verify.length} test=${p.test.length} e2e=${p.e2e}; runners standard=${p.runner} heavy=${p.e2e_runner}` };
+}
+
 // ---- CLI -------------------------------------------------------------------------------------------------------------------
 // stdout = key=value records for $GITHUB_OUTPUT; diagnostics on stderr; failure = non-zero exit.
 async function main() {
@@ -118,17 +145,9 @@ async function main() {
   const flag = (k) => env[k] === 'true';
   try {
     if (cmd === 'plan') {
-      const p = planCi({
-        event: env.EVENT, ref: env.REF, isFork: flag('IS_FORK'), verifyTasks: env.VERIFY_TASKS, testTasks: env.TEST_TASKS, e2eCmd: env.E2E_CMD,
-        runner: env.RUNNER || 'linux', devOnPr: flag('DEV_ON_PR'),
-      });
-      const o = {
-        stages: p.stages.join(','), runner: p.runner, target_env: p.target_env,
-        run_verify: p.run_verify, run_test: p.run_test, run_e2e: p.run_e2e,
-        verify_tasks: JSON.stringify(p.verify), test_tasks: JSON.stringify(p.test),
-      };
-      for (const [k, v] of Object.entries(o)) console.log(`${k}=${v}`);
-      console.error(`CI plan: ${p.reason}; verify=${p.verify.length} test=${p.test.length} e2e=${p.e2e}`);
+      const { outputs, summary } = planOutputs(env);
+      for (const [k, v] of Object.entries(outputs)) console.log(`${k}=${v}`);
+      console.error(summary);
     } else if (cmd === 'gate') {
       const v = gateVerdict({
         planOk: env.PLAN === 'success',

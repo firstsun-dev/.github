@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTasks, routeEvent, ciTargetEnv, runnerFor, planCi, gateVerdict, MAX_TASKS, HOSTED_RUNNER, APPROVED_HOSTED_RUNNERS } from '../../actions/cf-preview/stages.mjs';
+import { parseTasks, routeEvent, ciTargetEnv, runnerFor, planCi, gateVerdict, MAX_TASKS, HOSTED_RUNNER, APPROVED_HOSTED_RUNNERS, RUNNER_CLASSES, ROUTING_ON, planOutputs } from '../../actions/cf-preview/stages.mjs';
 
 const T = (id, cmd = 'true') => ({ id, cmd });
 
@@ -80,4 +80,37 @@ test('gateVerdict: configured must succeed, unconfigured must be skipped, plan m
   assert.equal(gateVerdict({ planOk: true, expected: { verify: true, test: false, e2e: false }, results: { ...ok, test: 'success', e2e: 'skipped' } }).passed, false, 'unexpected run');
   assert.equal(gateVerdict({ planOk: false, expected: { verify: false, test: false, e2e: false }, results: { plan: 'failure' } }).passed, false, 'plan failure');
   assert.equal(gateVerdict({ planOk: false, expected: { verify: true, test: false, e2e: false }, results: { plan: 'skipped' } }).passed, false, 'plan skipped');
+});
+
+// ---- stage-based resource routing (opt-in through the Actions variable CI_STAGE_ROUTING) ------------------------------------
+
+const PR = { event: 'pull_request', ref: 'refs/pull/1/merge', verifyTasks: JSON.stringify([T('lint')]), e2eCmd: 'pnpm e2e' };
+const picked = (o) => { const p = planCi({ ...PR, ...o }); return [p.runner, p.e2e_runner]; };
+
+test('routing is OFF by default: every stage keeps the caller runner until the variable is exactly v1', () => {
+  assert.deepEqual(picked({ runner: 'linux' }), ['linux', 'linux']);
+  for (const routing of ['', 'off', 'true', 'on', 'v2', undefined]) assert.deepEqual(picked({ runner: 'linux', routing }), ['linux', 'linux'], `routing=${routing}`);
+});
+
+test('routing ON: the default fleet is split by stage class (E2E is heavy, everything else standard)', () => {
+  assert.deepEqual(picked({ runner: 'linux', routing: ROUTING_ON }), [RUNNER_CLASSES.standard, RUNNER_CLASSES.heavy]);
+  assert.deepEqual(picked({ routing: ROUTING_ON }), [RUNNER_CLASSES.standard, RUNNER_CLASSES.heavy], 'the default runner input is the default fleet');
+  assert.deepEqual(picked({ runner: 'Linux', routing: 'V1' }), [RUNNER_CLASSES.standard, RUNNER_CLASSES.heavy], 'labels and GitHub expressions compare case-insensitively');
+  assert.notEqual(RUNNER_CLASSES.standard, RUNNER_CLASSES.heavy);
+});
+
+test('routing ON never touches a custom pool or a GitHub-hosted label', () => {
+  for (const runner of ['my-pool', 'ubuntu-latest', 'ubuntu-24.04', 'self-hosted', 'linux-arm']) {
+    assert.deepEqual(picked({ runner, routing: ROUTING_ON }), [runner, runner], runner);
+  }
+});
+
+test('routing ON never gives a fork PR a self-hosted class', () => {
+  for (const runner of ['linux', 'my-pool']) assert.deepEqual(picked({ runner, routing: ROUTING_ON, isFork: true }), [HOSTED_RUNNER, HOSTED_RUNNER], runner);
+});
+
+test('planOutputs: the CI step environment reaches the plan (ROUTING wiring)', () => {
+  const env = { EVENT: 'pull_request', REF: 'refs/pull/1/merge', IS_FORK: 'false', RUNNER: 'linux', ROUTING: 'v1' };
+  assert.deepEqual([planOutputs(env).outputs.runner, planOutputs(env).outputs.e2e_runner], [RUNNER_CLASSES.standard, RUNNER_CLASSES.heavy]);
+  assert.equal(planOutputs({ ...env, ROUTING: '' }).outputs.e2e_runner, 'linux');
 });

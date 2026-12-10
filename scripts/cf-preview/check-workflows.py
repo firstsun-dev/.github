@@ -89,6 +89,10 @@ def credential_names(node):
     return sorted(k for k in (node.get("env") or {}) if re.match(r"(CLOUDFLARE_|GH_TOKEN$|GITHUB_TOKEN$)", k, re.I))
 
 
+def to_env(v):
+    return "true" if v is True else "false" if v is False else "" if v is None else str(v)
+
+
 def reads_secret(node, name):
     return any(r.lower() in ("secrets", f"secrets.{name.lower()}") for r in refs_in(node))
 
@@ -423,37 +427,58 @@ def check_repo(root="."):
                 if _const_continue_on_error(job) is not False or any(_const_continue_on_error(st) is not False for st in steps_of(job) if not is_upload(st)):
                     fail(f"{path}: job '{jid}' must not use continue-on-error on non-upload steps")
 
-    # ---- runner isolation ----
+    # ---- runner isolation & stage-based routing ----
     def check_runners():
         ci, dlv = WF[CI], WF[DELIVERY]
-        inputs_ci = {k: "attacker-label" for k in (call(ci).get("inputs") or {})}
-        plan_calls = []
-        for fork in (True, False):
-            ctx = {"github": pr_github(fork), "inputs": inputs_ci}
-            for jid, job in ci["jobs"].items():
-                for st in steps_of(job):
-                    if re.search(r"stages\.mjs[\"']?\s+plan\b", str(st.get("run", ""))):
-                        env = rendered(st.get("env"), ctx)
-                        plan_calls.append((fork, jid, st, ctx, {"event": env.get("EVENT"), "isFork": env.get("IS_FORK") in (True, "true"), "runner": env.get("RUNNER") or "linux"}))
+        plan_steps = [(j, st) for j, job in ci["jobs"].items() for st in steps_of(job) if re.search(r"stages\.mjs[\"']?\s+plan\b", str(st.get("run", "")))]
+        if len(plan_steps) != 1:
+            return  # reported by the CI verdict check
+        plan_id, plan_step = plan_steps[0]
+        # The E2E job (identified by its gate) is the only Heavy stage; every other job of the pipeline is Standard.
+        heavy = {(CI, j) for j, job in ci["jobs"].items() if f"needs.{plan_id}.outputs.run_e2e" in references(str(job.get("if") or ""), bare=True) and job.get("name") != "Gate"}
+        # Only these run for a fork pull request (the others are gated off it, see the gating checks).
+        fork_jobs = [(CI, j) for j in ci["jobs"]] + [(DELIVERY, the_job(dlv, s, lbl)[0]) for s, lbl in (("publish", "Deploy"), ("app-smoke", "App Smoke"))]
+        every_job = [(path, j) for path, wf in WF.items() for j, job in wf["jobs"].items() if "runs-on" in job and path != MCP]
+
+        routings = (None, "", "off", "v1")
+        runners = ("linux", "attacker-label", "ubuntu-latest")
+        scenarios = [(r, label, fork) for r in routings for label in runners for fork in (True, False)]
+
+        def context(path, routing, label, fork):
+            inputs = {**input_defaults(WF[path]), **{k: "" for k in ("verify_tasks", "test_tasks")}, "runner": label}
+            return {"github": pr_github(fork), "inputs": inputs, "vars": {} if routing is None else {"CI_STAGE_ROUTING": routing}}
+
+        envs = [{k: to_env(v) for k, v in rendered(plan_step.get("env"), context(CI, *sc)).items()} for sc in scenarios]
         code = ("const m = await import(process.env.MOD); const fs = await import('node:fs');"
-                "const args = JSON.parse(fs.readFileSync(0, 'utf8'));"
-                "console.log(JSON.stringify({approved: m.APPROVED_HOSTED_RUNNERS, picked: args.map((a) => m.runnerFor(a))}));")
-        p = subprocess.run(["node", "--input-type=module", "-e", code], input=json.dumps([c[4] for c in plan_calls]),
-                           env={**os.environ, "MOD": "file://" + os.path.abspath(os.path.join(root, STAGES_JS))}, capture_output=True, text=True, check=True)
+                "const envs = JSON.parse(fs.readFileSync(0, 'utf8'));"
+                "console.log(JSON.stringify({approved: m.APPROVED_HOSTED_RUNNERS, classes: m.RUNNER_CLASSES, plans: envs.map((e) => m.planOutputs(e).outputs)}));")
+        p = subprocess.run(["node", "--input-type=module", "-e", code], input=json.dumps(envs),
+                           env={**os.environ, "MOD": "file://" + os.path.abspath(os.path.join(root, STAGES_JS))}, capture_output=True, text=True)
+        if p.returncode != 0:
+            fail(f"{CI}: the plan step cannot be evaluated: {p.stderr.strip().splitlines()[-1:]}")
+            return
         res = json.loads(p.stdout)
-        approved, needs_by_fork = res["approved"], {True: {}, False: {}}
-        for (fork, jid, st, ctx, _), picked in zip(plan_calls, res["picked"]):
-            step_ctx = {**ctx, "steps": {st["id"]: {"outputs": {"runner": picked}}}}
-            needs_by_fork[fork][jid] = {"result": "success", "outputs": rendered({k: v for k, v in (ci["jobs"][jid].get("outputs") or {}).items() if k == "runner"}, step_ctx)}
-        jobs = [(CI, ci, jid, job) for jid, job in ci["jobs"].items()] + [(DELIVERY, dlv, *the_job(dlv, s, lbl)) for s, lbl in (("publish", "Deploy"), ("app-smoke", "App Smoke"))]
-        for path, wf, jid, job in jobs:
-            inputs = {k: "attacker-label" for k in (call(wf).get("inputs") or {})}
-            for fork in (True, False):
-                got = render(job.get("runs-on"), {"github": pr_github(fork), "inputs": inputs, "needs": needs_by_fork[fork] if path == CI else {}})
-                if fork and not (isinstance(got, str) and got in approved):
-                    fail(f"{path}: job '{jid}' runs-on {got!r} for a FORK pull request; must be {approved}")
-                if not fork and got != inputs["runner"]:
-                    fail(f"{path}: job '{jid}' runs-on {got!r} for a same-repo pull request; must be inputs.runner")
+        approved, classes = res["approved"], res["classes"]
+
+        bad = {}
+        for (routing, label, fork), plan in zip(scenarios, res["plans"]):
+            step_ctx = {**context(CI, routing, label, fork), "steps": {plan_step["id"]: {"outputs": {k: to_env(v) for k, v in plan.items()}}}}
+            needs = {plan_id: {"result": "success", "outputs": rendered(ci["jobs"][plan_id].get("outputs"), step_ctx)}}
+            for path, jid in (fork_jobs if fork else every_job):
+                got = render(WF[path]["jobs"][jid].get("runs-on"), {**context(path, routing, label, fork), "needs": needs if path == CI else {}})
+                klass = "heavy" if (path, jid) in heavy else "standard"
+                if fork:
+                    if not (isinstance(got, str) and got in approved):
+                        bad.setdefault((path, jid), f"runs-on {got!r} for a FORK pull request; must be {approved}")
+                    continue
+                want = classes[klass] if routing == "v1" and label == "linux" else label
+                if got != want:
+                    why = "the caller runner" if want == label else f"the {klass} class"
+                    bad.setdefault((path, jid), f"runs-on {got!r} with CI_STAGE_ROUTING={routing!r}, inputs.runner={label!r}; must be {why} {want!r}")
+        for (path, jid), msg in bad.items():
+            fail(f"{path}: job '{jid}' {msg}")
+        if len(heavy) != 1:
+            fail(f"{CI}: expected exactly one Heavy (E2E) job, found {sorted(j for _, j in heavy)}")
 
     # ---- upstream gating & release ----
     def check_gating():

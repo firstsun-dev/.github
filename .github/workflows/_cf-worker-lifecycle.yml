@@ -32,7 +32,7 @@ defaults:
 jobs:
   lifecycle:
     name: ledger
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ vars.CI_STAGE_ROUTING == 'v1' && inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 10
     concurrency:
       group: cfv2-lifecycle-${{ github.repository }}-${{ inputs.app_name }}-pr-${{ github.event.pull_request.number }}

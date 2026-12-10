@@ -11,6 +11,8 @@ name: CF Worker CI (stages)
 # the ONE aggregation: every expected job succeeded, every unexpected one was skipped, the plan succeeded - otherwise red.
 # Credential-free: no Cloudflare secret is ever passed here and no build artifact leaves this workflow (the delivery engine rebuilds for
 # its real target). A fork PR runs ONLY on the approved GitHub-hosted runner (ubuntu-24.04, a constant of this repository - not a caller input), never on `runner`.
+# Resource classes: E2E is the one Heavy stage, every other job is Standard. Routing is OFF unless the Actions variable CI_STAGE_ROUTING is
+# `v1`, and then remaps only the default `runner` (linux) - see actions/cf-preview/stages.mjs runnerFor and docs/cf-worker-v2.md.
 # No workflow-level `concurrency` here (the public workflow owns the run-level group; reusing it would deadlock).
 # ---------------------------------------------------------------------------
 
@@ -90,11 +92,12 @@ jobs:
   # Plan - pure data, no checkout, no credentials. Validates the task lists (malformed -> red before any command runs) and routes the event.
   plan:
     name: Stage Selection
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || inputs.runner }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.CI_STAGE_ROUTING == 'v1' && inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 5
     outputs:
       stages: ${{ steps.plan.outputs.stages }}
       runner: ${{ steps.plan.outputs.runner }}
+      e2e_runner: ${{ steps.plan.outputs.e2e_runner }}
       target_env: ${{ steps.plan.outputs.target_env }}
       run_verify: ${{ steps.plan.outputs.run_verify }}
       run_test: ${{ steps.plan.outputs.run_test }}
@@ -112,6 +115,7 @@ jobs:
           TEST_TASKS: ${{ inputs.test_tasks }}
           E2E_CMD: ${{ inputs.test_e2e_cmd }}
           RUNNER: ${{ inputs.runner }}
+          ROUTING: ${{ vars.CI_STAGE_ROUTING }}
           DEV_ON_PR: ${{ inputs.dev_on_pr }}
         run: node "$TOOLS_DIR/stages.mjs" plan | tee -a "$GITHUB_OUTPUT"
 
@@ -174,7 +178,7 @@ jobs:
       fail-fast: false
       matrix:
         e2e: ${{ fromJSON(inputs.test_e2e_variants) }}
-    runs-on: ${{ needs.plan.outputs.runner }}
+    runs-on: ${{ needs.plan.outputs.e2e_runner }}
     timeout-minutes: 45
     env:
       E2E_ENV: ${{ inputs.test_e2e_env }}
@@ -226,7 +230,7 @@ jobs:
     name: Gate
     needs: [plan, verify, test, e2e]
     if: always()
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || inputs.runner }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || vars.CI_STAGE_ROUTING == 'v1' && inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 5
     outputs:
       validation: ${{ steps.gate.outputs.validation }}
