@@ -282,8 +282,13 @@ class Mutations(unittest.TestCase):
         def build_with(d):
             return job(d)["steps"][step(job(d), uses="docker/build-push-action")]["with"]
 
-        def login(d):
-            return [st for st in job(d)["steps"] if str(st.get("uses", "")).startswith("docker/login-action")]
+        def by_id(d, sid):
+            return next(st for st in job(d)["steps"] if st.get("id") == sid)
+
+        def auth_script(d, old, new):
+            st = by_id(d, "docker-config")
+            assert old in st["run"], old
+            st["run"] = st["run"].replace(old, new)
 
         hosted_when_fork = "github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04'"
         self.check_cases([
@@ -293,7 +298,9 @@ class Mutations(unittest.TestCase):
             ("standard runner", IMAGE, lambda d: job(d).update({"runs-on": job(d)["runs-on"].replace("ci-heavy", "ci-standard")}), "must be 'ci-heavy'"),
             ("caller picks the runner", IMAGE, lambda d: job(d).update({"runs-on": "${{ " + hosted_when_fork + " || inputs.runner || 'ci-heavy' }}"}), "runner is chosen here"),
             ("fork can push", IMAGE, lambda d: build_with(d).update(push="${{ inputs.push }}"), "must not push for a fork"),
-            ("fork logs in", IMAGE, lambda d: [st.pop("if", None) for st in login(d)], "must not (log in|receive secrets)"),
+            ("fork logs in", IMAGE, lambda d: by_id(d, "login").pop("if"), "must not (log in|receive secrets)"),
+            ("fork copies the runner auth", IMAGE, lambda d: auth_script(d, '[ "$TRUSTED" = true ] && ', ""), "must not copy the runner's Docker auth"),
+            ("runner auth no longer copied", IMAGE, lambda d: auth_script(d, '[ "$TRUSTED" = true ]', "false"), "trusted push must get the runner's Docker auth"),
             ("secret reaches a fork build", IMAGE, lambda d: build_with(d).update({"build-args": "T=${{ secrets.REGISTRY_PASSWORD }}"}), "must not receive secrets"),
             ("checkout persists the token", IMAGE, lambda d: job(d)["steps"][step(job(d), uses="actions/checkout")]["with"].pop("persist-credentials"), "persist-credentials"),
         ])

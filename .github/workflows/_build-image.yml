@@ -109,9 +109,11 @@ jobs:
 
       - name: Isolate Docker client config
         id: docker-config
-        # The self-hosted runners mount their config.json read-only, so `docker login` needs a private directory.
+        # The self-hosted runners mount their config.json read-only, so `docker login` needs a private directory. A trusted build
+        # starts from a copy of that file (the runner's own registry auth); never print it.
         run: |
           dir="$(mktemp -d "$RUNNER_TEMP/docker-config.XXXXXX")"
+          if [ "$TRUSTED" = true ] && [ -f "$HOME/.docker/config.json" ]; then install -m 600 "$HOME/.docker/config.json" "$dir/config.json"; fi
           echo "DOCKER_CONFIG=$dir" >> "$GITHUB_ENV"
 
       - name: Set up QEMU
@@ -130,23 +132,22 @@ jobs:
           cache-binary: false
           buildkitd-config-inline: ${{ steps.plan.outputs.buildkitd }}
 
-      - name: Log in to ghcr.io
-        if: env.TRUSTED == 'true' && steps.plan.outputs.registry == 'ghcr.io'
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-          logout: false
-
-      - name: Log in to the private registry
-        if: env.TRUSTED == 'true' && steps.plan.outputs.registry != '' && steps.plan.outputs.registry != 'ghcr.io' && env.HAS_REGISTRY_LOGIN == 'true'
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ steps.plan.outputs.registry }}
-          username: ${{ secrets.REGISTRY_USERNAME }}
-          password: ${{ secrets.REGISTRY_PASSWORD }}
-          logout: false
+      - name: Log in to the registry
+        id: login
+        # ghcr.io uses the job token, any other registry the REGISTRY_* secrets. Without those, the runner's own auth (copied above) is used.
+        if: env.TRUSTED == 'true' && (steps.plan.outputs.registry == 'ghcr.io' || steps.plan.outputs.registry != '' && env.HAS_REGISTRY_LOGIN == 'true')
+        env:
+          REGISTRY: ${{ steps.plan.outputs.registry }}
+          USERNAME: ${{ steps.plan.outputs.registry == 'ghcr.io' && github.actor || secrets.REGISTRY_USERNAME }}
+          PASSWORD: ${{ steps.plan.outputs.registry == 'ghcr.io' && github.token || secrets.REGISTRY_PASSWORD }}
+        run: |
+          login() { printf '%s' "$PASSWORD" | docker login "$REGISTRY" --username "$USERNAME" --password-stdin; }
+          for attempt in 1 2 3 4 5; do
+            if login; then exit 0; fi
+            if [ "$attempt" -lt 5 ]; then echo "::warning::login to the registry failed (attempt $attempt), retrying"; sleep $((attempt * 5)); fi
+          done
+          echo "::error::login to the registry failed after 5 attempts"
+          exit 1
 
       - name: Image metadata
         id: meta
@@ -179,12 +180,24 @@ jobs:
           REF: ${{ steps.plan.outputs.image }}@${{ steps.build.outputs.digest }}
           PLATFORMS: ${{ steps.plan.outputs.platforms }}
         run: |
-          raw="$(docker buildx imagetools inspect "$REF" --raw)"
+          # The registry can briefly fail (timeouts, "not found" right after a push), so a failed lookup is retried. A platform
+          # missing from a manifest that was read is not.
+          inspect() {
+            for attempt in 1 2 3 4 5; do
+              if out="$(docker buildx imagetools inspect "$REF" "$@")"; then return 0; fi
+              if [ "$attempt" -lt 5 ]; then echo "::warning::could not inspect $REF (attempt $attempt), retrying"; sleep $((attempt * 5)); fi
+            done
+            echo "::error::could not inspect $REF after 5 attempts"
+            exit 1
+          }
+          inspect --raw
+          raw="$out"
           if jq -e 'has("manifests")' <<<"$raw" >/dev/null; then
             found="$(jq -r '.manifests[].platform | [.os, .architecture, .variant // empty] | join("/")' <<<"$raw")"
           else
             # One platform and no attestations: the digest is a plain image manifest, its platform is in the image config.
-            found="$(docker buildx imagetools inspect "$REF" --format '{{json .Image}}' | jq -r '[.os, .architecture, .variant // empty] | join("/")')"
+            inspect --format '{{json .Image}}'
+            found="$(jq -r '[.os, .architecture, .variant // empty] | join("/")' <<<"$out")"
           fi
           found="$(printf '%s\n' "$found" | sed 's#/arm64/v8$#/arm64#')"
           echo "platforms in $REF: $(paste -sd' ' - <<<"$found")"

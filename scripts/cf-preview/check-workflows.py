@@ -1017,10 +1017,35 @@ def check_repo(root="."):
                 fail(f"{BUILD_IMAGE}: must not push for a {why} (push={pushes(seen)})")
             if leaked(seen):
                 fail(f"{BUILD_IMAGE}: a {why} must not receive secrets or the token: {leaked(seen)}")
-            if any(str(st.get("uses", "")).startswith("docker/login-action@") for st, _, _, _ in seen):
+            if any(str(st.get("uses", "")).startswith("docker/login-action@") or re.search(r"\bdocker\s+login\b", run) for st, _, _, run in seen):
                 fail(f"{BUILD_IMAGE}: must not log in to a registry for a {why}")
         if not ghcr_secrets:
             fail(f"{BUILD_IMAGE}: a trusted push must receive registry credentials (detector would be blind)")
+        def runner_auth_copied(gh):
+            """Runs the step(s) that set DOCKER_CONFIG with a runner config.json in HOME; True when it ends up in the private dir."""
+            ctx = {"github": gh, "inputs": defs, "secrets": sec, "vars": {}, "env": {}, "steps": {}, "needs": {}}
+            ctx["env"] = {k: to_env(v) for k, v in rendered(job.get("env"), ctx).items()}
+            copied = False
+            for st in steps_of(job):
+                if "GITHUB_ENV" not in str(st.get("run", "")) or not condition(st.get("if"), {**ctx, "_status": "success"}):
+                    continue
+                with tempfile.TemporaryDirectory() as tmp:
+                    os.mkdir(os.path.join(tmp, ".docker"))
+                    Path(tmp, ".docker/config.json").write_text("<<RUNNER-AUTH>>")
+                    env_file = os.path.join(tmp, "env")
+                    subprocess.run(["bash", "-eo", "pipefail", "-c", to_env(render(st["run"], ctx))], cwd=tmp, check=True, capture_output=True, timeout=30,
+                                   env={"PATH": os.environ["PATH"], "HOME": tmp, "RUNNER_TEMP": tmp, "GITHUB_ENV": env_file, **ctx["env"],
+                                        **{k: to_env(v) for k, v in rendered(st.get("env"), ctx).items()}})
+                    written = dict(line.split("=", 1) for line in Path(env_file).read_text().splitlines() if "=" in line)
+                    target = Path(written.get("DOCKER_CONFIG", tmp), "config.json")
+                    copied = copied or (target.exists() and "<<RUNNER-AUTH>>" in target.read_text())
+            return copied
+
+        if not runner_auth_copied(push_github()):
+            fail(f"{BUILD_IMAGE}: a trusted push must get the runner's Docker auth in its private DOCKER_CONFIG")
+        for why, gh in untrusted.items():
+            if runner_auth_copied(gh):
+                fail(f"{BUILD_IMAGE}: must not copy the runner's Docker auth for a {why}")
         if any(st.get("with", {}).get("persist-credentials") is not False for st in steps_of(job) if is_checkout(st)):
             fail(f"{BUILD_IMAGE}: job '{jid}' checkout must set persist-credentials: false")
 
