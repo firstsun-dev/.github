@@ -119,7 +119,7 @@ jobs:
   deploy:
     name: Deploy
     if: inputs.phase != 'verify'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || inputs.runner }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 90
     concurrency:
       group: ${{ fromJSON(inputs.descriptor).deploy_group }}
@@ -185,7 +185,7 @@ jobs:
     name: App Smoke (no credentials)
     needs: [deploy]
     if: always() && inputs.phase != 'deploy' && fromJSON(inputs.descriptor).target == 'preview' && fromJSON(inputs.descriptor).smoke_mode == 'full' && fromJSON(inputs.inputs_json).smoke_cmd != '' && fromJSON((inputs.phase == 'verify' && inputs.handoff_json || needs.deploy.outputs.handoff) || '{}').published == 'true'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || inputs.runner }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -218,7 +218,7 @@ jobs:
     name: Smoke Tests
     needs: [deploy, app-smoke]
     if: always() && inputs.phase != 'deploy'
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -321,7 +321,7 @@ jobs:
     name: Revert on Verify Failure
     needs: [deploy, smoke]
     if: always() && inputs.phase != 'deploy' && needs.smoke.outputs.smoke_status == 'failure' && fromJSON(inputs.descriptor).target == 'production' && fromJSON(inputs.inputs_json).production_rollback_policy == 'automatic' && fromJSON(needs.smoke.outputs.smoke_json || '{}').gate_blocked != 'true'
-    runs-on: ${{ inputs.runner }}
+    runs-on: ${{ inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 45
     concurrency:
       group: ${{ fromJSON(inputs.descriptor).rollback_group }}

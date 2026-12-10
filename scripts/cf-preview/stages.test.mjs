@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTasks, routeEvent, ciTargetEnv, runnerFor, planCi, gateVerdict, MAX_TASKS, HOSTED_RUNNER, APPROVED_HOSTED_RUNNERS } from '../../actions/cf-preview/stages.mjs';
+import { parseTasks, routeEvent, ciTargetEnv, runnerFor, planCi, gateVerdict, MAX_TASKS, HOSTED_RUNNER, APPROVED_HOSTED_RUNNERS, RUNNER_CLASSES, planOutputs } from '../../actions/cf-preview/stages.mjs';
 
 const T = (id, cmd = 'true') => ({ id, cmd });
 
@@ -53,8 +53,8 @@ test('runnerFor: a fork PR always gets the approved hosted runner, never the pri
   assert.equal(runnerFor({ event: 'pull_request', isFork: true, runner: 'linux' }), HOSTED_RUNNER);
   assert.equal(runnerFor({ event: 'pull_request', isFork: true, runner: 'self-hosted-big' }), HOSTED_RUNNER, 'the caller runner label is ignored for untrusted code');
   assert.ok(APPROVED_HOSTED_RUNNERS.includes(HOSTED_RUNNER) && /^ubuntu-\d/.test(HOSTED_RUNNER));
-  assert.equal(runnerFor({ event: 'pull_request', isFork: false, runner: 'linux' }), 'linux');
-  assert.equal(runnerFor({ event: 'push', isFork: false, runner: 'linux' }), 'linux');
+  assert.equal(runnerFor({ event: 'pull_request', isFork: false, runner: 'my-pool' }), 'my-pool');
+  assert.equal(runnerFor({ event: 'push', isFork: false, runner: 'linux' }), RUNNER_CLASSES.standard);
 });
 
 test('planCi: stage selection, empty stages and E2E', () => {
@@ -80,4 +80,35 @@ test('gateVerdict: configured must succeed, unconfigured must be skipped, plan m
   assert.equal(gateVerdict({ planOk: true, expected: { verify: true, test: false, e2e: false }, results: { ...ok, test: 'success', e2e: 'skipped' } }).passed, false, 'unexpected run');
   assert.equal(gateVerdict({ planOk: false, expected: { verify: false, test: false, e2e: false }, results: { plan: 'failure' } }).passed, false, 'plan failure');
   assert.equal(gateVerdict({ planOk: false, expected: { verify: true, test: false, e2e: false }, results: { plan: 'skipped' } }).passed, false, 'plan skipped');
+});
+
+// ---- stage-based resource routing -------------------------------------------------------------------------------------------
+
+const PR = { event: 'pull_request', ref: 'refs/pull/1/merge', verifyTasks: JSON.stringify([T('lint')]), e2eCmd: 'pnpm e2e' };
+const picked = (o) => { const p = planCi({ ...PR, ...o }); return [p.runner, p.e2e_runner]; };
+const SPLIT = [RUNNER_CLASSES.standard, RUNNER_CLASSES.heavy];
+
+test('routing: the default fleet is split by stage class with nothing to configure (E2E is heavy, everything else standard)', () => {
+  assert.deepEqual(picked({ runner: 'linux' }), SPLIT);
+  assert.deepEqual(picked({}), SPLIT, 'the default runner input is the default fleet');
+  assert.deepEqual(picked({ runner: 'Linux' }), SPLIT, 'labels and GitHub expressions compare case-insensitively');
+  assert.notEqual(RUNNER_CLASSES.standard, RUNNER_CLASSES.heavy);
+});
+
+test('routing never touches a custom pool or a GitHub-hosted label', () => {
+  for (const runner of ['my-pool', 'ubuntu-latest', 'ubuntu-24.04', 'self-hosted', 'linux-arm']) {
+    assert.deepEqual(picked({ runner }), [runner, runner], runner);
+  }
+});
+
+test('routing never gives a fork PR a self-hosted class', () => {
+  for (const runner of ['linux', 'my-pool']) assert.deepEqual(picked({ runner, isFork: true }), [HOSTED_RUNNER, HOSTED_RUNNER], runner);
+});
+
+test('planOutputs: the CI step environment reaches the plan', () => {
+  const env = { EVENT: 'pull_request', REF: 'refs/pull/1/merge', IS_FORK: 'false', RUNNER: 'linux' };
+  const runners = (e) => [planOutputs(e).outputs.runner, planOutputs(e).outputs.e2e_runner];
+  assert.deepEqual(runners(env), SPLIT);
+  assert.deepEqual(runners({ ...env, RUNNER: 'my-pool' }), ['my-pool', 'my-pool']);
+  assert.deepEqual(runners({ ...env, IS_FORK: 'true' }), [HOSTED_RUNNER, HOSTED_RUNNER]);
 });
