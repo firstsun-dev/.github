@@ -25,7 +25,16 @@ jobs:
 | `push` | `true` | For same-repository pull requests pass `push: ${{ github.event_name != 'pull_request' }}`, or they push too. |
 
 Secrets (all optional, passed explicitly): `REGISTRY_URL`, `REGISTRY_USERNAME`, `REGISTRY_PASSWORD`. An image on `ghcr.io` logs in with the
-job token. Setting `REGISTRY_URL` also mirrors `ghcr.io` base layers through `<REGISTRY_URL>/ghcr-cache` (a Harbor proxy project).
+job token.
+
+Without `REGISTRY_USERNAME`, a trusted build uses the self-hosted runner's own Docker auth (`$HOME/.docker/config.json`, today
+`registry.firstsun.org` only), copied into the job's private Docker config. A fork pull request never gets it. An explicit login is written
+into the copy.
+
+Registry login and the manifest lookup after a push are tried 5 times (5 to 20 s apart) before the job fails. Wrong credentials are
+retried too. The build and push step itself is not retried.
+
+Setting `REGISTRY_URL` also mirrors `ghcr.io` base layers through `<REGISTRY_URL>/ghcr-cache` (a Harbor proxy project).
 
 Output: `digest` (empty when nothing was pushed). After a push the workflow fails unless every requested platform is in the manifest.
 
@@ -42,6 +51,6 @@ Output: `digest` (empty when nothing was pushed). After a push the workflow fail
 | --- | --- | --- |
 | `infra-config` Windmill worker | host-less `image`, all three secrets, `context`, `platforms: linux/amd64,linux/arm64`; `tags` if `latest` must also move from `feat/windmill` | The per-platform smoke test, as a follow-up job using `digest` |
 | `infra-config` EPUB converter | `image: ghcr.io/...`, `context`, `push` as above, `tags: type=sha,format=long,prefix=sha-` plus the `latest` rule | The step that writes the digest to the job summary, as a follow-up job. Its `type=gha` cache is replaced by inline |
-| `heaven-monorepo` NAS deploy | Two jobs: `image`, `file`, `build-args`, `platforms`, `tags` (`latest`, `${{ github.sha }}`), username and password; add the `permissions` above | `deploy-to-nas` with `needs:`. `with:` cannot read `env`, so the build-arg URLs become literals or `vars` |
+| `heaven-monorepo` NAS deploy | Two jobs: `image`, `file`, `build-args`, `platforms`, `tags` (`latest`, `${{ github.sha }}`), username and password only if the runner auth is not enough; add the `permissions` above | `deploy-to-nas` with `needs:`. `with:` cannot read `env`, so the build-arg URLs become literals or `vars` |
 
 A follow-up job has its own `runs-on`, so it is not yet covered by central runner selection.

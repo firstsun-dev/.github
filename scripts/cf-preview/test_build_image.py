@@ -21,6 +21,8 @@ def by_id(sid):
 
 STUB = """#!/usr/bin/env bash
 echo "$*" >> "$STUB_LOG"
+if [ "$(wc -l < "$STUB_LOG")" -le "${STUB_FAILURES:-0}" ]; then echo "net/http: TLS handshake timeout" >&2; exit 1; fi
+if [ "$1" = login ]; then cat > "$STUB_STDIN"; fi
 case "$*" in
   *"--raw"*) cat "$STUB_RAW" ;;
   *".Image"*) cat "$STUB_IMAGE" ;;
@@ -29,18 +31,32 @@ esac
 
 
 class Scripts(unittest.TestCase):
-    def run_step(self, sid, env, raw=None, image=None):
+    def run_step(self, sid, env, raw=None, image=None, runner_auth=None):
         with tempfile.TemporaryDirectory() as tmp:
             paths = {k: os.path.join(tmp, k) for k in ("out", "env", "log", "raw", "image", "docker")}
             for key, body in (("out", ""), ("env", ""), ("log", ""), ("raw", json.dumps(raw)), ("image", json.dumps(image)), ("docker", STUB)):
                 with open(paths[key], "w") as f:
                     f.write(body)
             os.chmod(paths["docker"], 0o755)
+            paths.update({k: os.path.join(tmp, k) for k in ("stdin", "slept")})
+            with open(os.path.join(tmp, "sleep"), "w") as f:
+                f.write('#!/usr/bin/env bash\necho "$1" >> "$SLEPT"\n')
+            os.chmod(os.path.join(tmp, "sleep"), 0o755)
+            if runner_auth is not None:
+                os.mkdir(os.path.join(tmp, ".docker"))
+                with open(os.path.join(tmp, ".docker/config.json"), "w") as f:
+                    f.write(runner_auth)
             run_env = {"PATH": tmp + os.pathsep + os.environ["PATH"], "HOME": tmp, "RUNNER_TEMP": tmp, "GITHUB_OUTPUT": paths["out"], "GITHUB_ENV": paths["env"],
-                       "STUB_LOG": paths["log"], "STUB_RAW": paths["raw"], "STUB_IMAGE": paths["image"], **env}
+                       "STUB_LOG": paths["log"], "STUB_RAW": paths["raw"], "STUB_IMAGE": paths["image"],
+                       "STUB_STDIN": paths["stdin"], "SLEPT": paths["slept"], **env}
             p = subprocess.run(["bash", "-eo", "pipefail", "-c", by_id(sid)["run"]], cwd=tmp, env=run_env, capture_output=True, text=True, timeout=30)
             read = lambda k: dict(line.split("=", 1) for line in open(paths[k]).read().splitlines() if "=" in line)  # noqa: E731
-            return p, read("out"), read("env")
+            text = lambda path: open(path).read() if os.path.exists(path) else ""  # noqa: E731
+            written = read("env")
+            copy = os.path.join(written.get("DOCKER_CONFIG", ""), "config.json")
+            self.seen = {"calls": text(paths["log"]).splitlines(), "slept": [int(s) for s in text(paths["slept"]).split()], "stdin": text(paths["stdin"]),
+                         "copy": (text(copy), os.stat(copy).st_mode & 0o777) if os.path.exists(copy) else None}
+            return p, read("out"), written
 
     def plan(self, **env):
         base = {"IMAGE": "ghcr.io/o/app", "PLATFORMS": "linux/amd64", "PUSH": "true", "TRUSTED": "true", "REGISTRY_URL": ""}
@@ -104,12 +120,49 @@ class Scripts(unittest.TestCase):
             self.assertFalse(os.path.exists(cfg))
         # the builder is removed here, so the actions' post hooks must not try again against a deleted config
         self.assertIs(next(st for st in STEPS if str(st.get("uses", "")).startswith("docker/setup-buildx-action@"))["with"]["cleanup"], False)
-        for st in STEPS:
-            if str(st.get("uses", "")).startswith("docker/login-action@"):
-                self.assertIs(st["with"]["logout"], False)
 
-    def assert_manifest(self, platforms, raw, image=None):
-        p, _, _ = self.run_step("assert", {"REF": "ghcr.io/o/app@sha256:1", "PLATFORMS": platforms}, raw=raw, image=image)
+    def test_runner_auth_is_copied_only_for_trusted_events(self):
+        auth = '{"auths":{"registry.example":{"auth":"c2VudGluZWw="}}}'
+        for trusted, runner_auth, want in (("true", auth, (auth, 0o600)), ("false", auth, None), ("true", None, None)):
+            with self.subTest(trusted=trusted, mounted=runner_auth is not None):
+                p, _, _ = self.run_step("docker-config", {"TRUSTED": trusted}, runner_auth=runner_auth)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(self.seen["copy"], want)
+                self.assertNotIn("c2VudGluZWw", p.stdout + p.stderr)
+
+    def login(self, failures):
+        env = {"REGISTRY": "registry.example", "USERNAME": "bot", "PASSWORD": "s3cret", "STUB_FAILURES": str(failures)}
+        return self.run_step("login", env)[0]
+
+    def test_login_retries_then_fails_loudly(self):
+        p = self.login(0)
+        self.assertEqual((p.returncode, len(self.seen["calls"]), self.seen["slept"]), (0, 1, []), p.stderr)
+        p = self.login(2)
+        self.assertEqual((p.returncode, len(self.seen["calls"]), self.seen["slept"]), (0, 3, [5, 10]), p.stderr)
+        self.assertEqual(self.seen["stdin"], "s3cret")
+        self.assertTrue(all("s3cret" not in c for c in self.seen["calls"]))
+        p = self.login(99)
+        self.assertEqual((p.returncode, len(self.seen["calls"]), self.seen["slept"]), (1, 5, [5, 10, 15, 20]))
+        self.assertIn("::error::", p.stdout + p.stderr)
+        self.assertNotIn("s3cret", p.stdout + p.stderr)
+
+    def test_manifest_inspection_retries_then_fails_loudly(self):
+        good = {"manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}]}
+        p = self.assert_manifest("linux/amd64", good, failures=2)
+        self.assertEqual((p.returncode, self.seen["slept"]), (0, [5, 10]), p.stdout + p.stderr)
+        # single manifest: the second inspect (image config) is retried too
+        p = self.assert_manifest("linux/amd64", {"config": {}}, {"os": "linux", "architecture": "amd64"}, failures=1)
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        p = self.assert_manifest("linux/amd64", good, failures=99)
+        self.assertEqual((p.returncode, len(self.seen["calls"])), (1, 5))
+        self.assertIn("::error::", p.stdout + p.stderr)
+        # a platform that is really missing fails at once, without retrying
+        p = self.assert_manifest("linux/arm64", good)
+        self.assertEqual((p.returncode, self.seen["slept"]), (1, []))
+        self.assertIn("missing platform linux/arm64", p.stdout)
+
+    def assert_manifest(self, platforms, raw, image=None, failures=0):
+        p, _, _ = self.run_step("assert", {"REF": "ghcr.io/o/app@sha256:1", "PLATFORMS": platforms, "STUB_FAILURES": str(failures)}, raw=raw, image=image)
         return p
 
     def test_manifest_assertion(self):
