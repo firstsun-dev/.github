@@ -43,9 +43,9 @@ Heaven Monorepo SHALL avoid unnecessary completion-event fan-out by using explic
 - **THEN** no Production baseline ZAP workload SHALL be launched on its basis
 - **AND** weekly/manual ZAP and manual provisioning/backup functionality SHALL remain available.
 
-### Requirement: Heaven backup-site image optimization SHALL preserve recoverability
+### Requirement: Heaven backup-site image optimization SHALL preserve ownership and recoverability
 
-The NAS backup-site pipeline SHALL avoid building unaffected images when known-good compatible immutable image identities can be reused. Impact classification SHALL cover shared build inputs and reconcile missed or failed prior deployment/build work; manual recovery SHALL remain supported.
+The NAS backup-site pipeline MAY reuse unaffected images when compatible immutable image identities are proven healthy and deployment ownership, mutual exclusion across writers, and safe bootstrap are demonstrated. If these prerequisites cannot be verified, the optimization SHALL be deferred and existing deployment behavior preserved. Impact classification SHALL cover shared build inputs and reconcile missed or failed prior deployment/build work; manual recovery SHALL remain supported.
 
 #### Scenario: Only one application has changed
 

@@ -22,16 +22,16 @@ For EACH session:
 
 ### Session A — heaven-monorepo
 
-- [ ] Consolidate ID/Test Client/Checkin impact detection and avoid unnecessary feature push checks; preserve all affected-app gates and manual app selection.
-- [ ] Prefer one consumer orchestrator with independent app calls and an explicit deployed-integration DAG; eliminate unnecessary OIDC/ZAP completion fan-out without losing last-successful-integration reconciliation across commits.
+- [ ] Reuse ID/Test Client/Checkin impact detection where it preserves execution parallelism and avoid unnecessary feature push checks; preserve all affected-app gates and manual app selection.
+- [ ] Use an explicit deployed-integration DAG and eliminate unnecessary OIDC/ZAP completion fan-out while preserving cross-run reconciliation. Evaluate v2 concurrency on fork PRs and merge groups, and preserve separate app run identities where needed.
 - [ ] Test same-revision/verified identity checks, unaffected apps, partial failures, stale runs, rapid concurrent commits, retries, manual Dev, no-op/skip, release deduplication, and failed integration pending for a subsequent eligible run.
 - [ ] Preserve weekly/manual ZAP; baseline only after eligible real verified Production integration. Preserve manual D1 backup and Native Dev provision.
-- [ ] Scope NAS backup image build/deploy safely with immutable known-good unaffected image references, relevant shared inputs and reconciliation after failed/missed builds. Preserve manual full recovery.
+- [ ] Optimize NAS backup image build/deploy only after verifying ownership, exclusion across GitHub and GitLab writers, and safe bootstrap and recovery. Defer the optimization and preserve the existing deployment if those prerequisites are unresolved.
 
 ### Session B — innovation-apps
 
-- [ ] Run the existing dependency-aware classification once per event, output all five app decisions; self-test/release-policy checks once where applicable.
-- [ ] Replace redundant caller entrypoints with independent conditional v2 calls and explicit per-app gates/outputs, without a fragile matrix-output aggregate.
+- [ ] Reuse the existing lightweight dependency-aware classification across all five applications. Prefer one invocation when it preserves independent execution; keep self-tests and release-policy checks once where applicable.
+- [ ] Keep independent application workflow run IDs for validation events where consolidated v2 calls would serialize. Preserve explicit per-app gates/outputs and verify parallel execution with comparable CI job timestamps.
 - [ ] Preserve manual Dev dispatch, per-app credentials, target/driver, migration, smoke, rollback and release contracts; include ANAS MCP, Diet Manager, Diet Manager MCP, Health MCP, Notification Hub.
 - [ ] Verify shared/lockfile and app-specific changes, file moves/deletes, no-op, missing base, fork and multi-app release behavior; remove superseded callers only after check compatibility is verified.
 

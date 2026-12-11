@@ -21,12 +21,14 @@ These are point-in-time samples, not a representative organization-wide cost bas
 | Repository | Scope |
 | --- | --- |
 | `firstsun-dev/.github` | Own this coordination contract and review. Existing v2 interface and implementation are unchanged throughout this change; documentation and review only. |
-| `firstsun-dev/heaven-monorepo` | One affected-app decision per event; simplify ID / Test Client / Checkin orchestration and OIDC/ZAP triggering; scope NAS image builds safely. |
-| `firstsun-dev/innovation-apps` | One affected-app decision per event; reduce duplicated service entrypoints/setup and preserve all five services' delivery contracts. |
+| `firstsun-dev/heaven-monorepo` | Share affected-app classification where feasible; simplify ID / Test Client / Checkin orchestration and OIDC/ZAP triggering; scope NAS image builds safely. |
+| `firstsun-dev/innovation-apps` | Share classification logic and avoid redundant setup where parallel validation permits and preserve all five services' delivery contracts. |
 | `firstsun-dev/blog` | Avoid redundant feature CI; group compatible short checks; narrow ancillary workflow work using dependency/content impact; preserve verified Preview and Dev delivery. |
 | `firstsun-dev/heaven-www` | Adopt lean trigger policy and compatible task grouping, only when meaningful. |
 
 This is a consumer-only implementation refactor. Keep the existing v2 entrypoint, implementation and published contract unchanged throughout all phases. No changes to shared workflows, composite actions, engine scripts, task schema, runner routing, shared implementation tests or release tags are in scope, even if a limitation is discovered. Application-specific orchestration stays with its owner.
+
+One detector invocation is an efficiency objective. A consumer may keep independent application workflow runs when separate run IDs preserve parallel validation, correctness, or delivery boundaries. Callers may repeat the same lightweight classifier in this case. Retiring workflow files does not justify a material regression in PR feedback latency without explicit acceptance.
 
 ## Non-goals
 

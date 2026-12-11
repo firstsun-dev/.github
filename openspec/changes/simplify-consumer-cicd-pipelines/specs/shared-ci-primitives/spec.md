@@ -53,16 +53,23 @@ Consumer repositories SHALL prefer PR-first validation where feature-push checks
 - **WHEN** a delivery, migration or rollback is active
 - **THEN** validation cancellation/concurrency changes SHALL NOT cancel or bypass the active safety-critical operation.
 
-### Requirement: Monorepo affected classification SHALL avoid duplicate detection
+### Requirement: Monorepo affected classification SHALL preserve independent execution
 
-Heaven Monorepo and Innovation Apps SHALL make one authoritative repository-owned affected-app decision per eligible event and reuse it across independent service calls. Classification SHALL preserve actual dependencies and safe fallback behavior, with correct revision identity and explicit per-service outcomes.
+Heaven Monorepo and Innovation Apps SHALL use shared repository-owned classification logic with correct revisions, actual dependencies, safe fallbacks, and explicit per-service decisions. Prefer one invocation per event where it preserves parallelism and correctness. Consumers MAY repeat the lightweight detector in independent workflows when consolidation would serialize v2 calls.
 
 #### Scenario: A shared dependency or lockfile affects several services
 
 - **WHEN** an eligible change impacts multiple applications
-- **THEN** one classifier invocation SHALL report all affected services
+- **THEN** the shared classification logic SHALL identify all affected services
 - **AND** independent service validation/delivery SHALL run according to their existing contracts
 - **AND** detector and release-policy self-tests SHALL not be repeated merely because several services call the same classifier.
+
+#### Scenario: Multiple validation-only calls would share a v2 concurrency group
+
+- **WHEN** independent applications would serialize because reusable calls in the same workflow share the v2 run-ID fallback group
+- **THEN** consumers MAY retain separate workflow run IDs and repeat the lightweight detector
+- **AND** the consumer SHALL document the affected event class and verify execution with actual CI timestamps
+- **AND** a material PR feedback regression SHALL require explicit acceptance before cutover.
 
 #### Scenario: The diff cannot be resolved safely
 
