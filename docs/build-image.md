@@ -1,7 +1,8 @@
 # Reusable image build (`_build-image.yml`)
 
 Builds one container image and pushes it. The runner is chosen centrally: `ci-heavy` for trusted events. A fork pull request runs on
-`ubuntu-24.04`, gets no registry secrets or login, and never pushes. Callers have no runner input.
+`ubuntu-24.04` and gets no registry secrets or login. No pull request ever pushes, and a newer push to the same pull request
+cancels its running build of the same image (other events are never queued or cancelled). Callers have no runner input.
 
 Not released yet: `@v2` does not contain this workflow until a release moves the tag.
 
@@ -22,7 +23,7 @@ jobs:
 | `platforms` | `linux/amd64` | Comma-separated. QEMU is set up only for non-amd64 platforms. |
 | `context`, `file`, `build-args` | `.`, `<context>/Dockerfile`, none | `file` is relative to the repository root. `build-args` are recorded in the image: no secrets. |
 | `tags` | `latest` (default branch only) and `sha-<short>` | One per line: a plain value or a `docker/metadata-action` rule. |
-| `push` | `true` | For same-repository pull requests pass `push: ${{ github.event_name != 'pull_request' }}`, or they push too. |
+| `push` | `true` | Ignored for pull requests: they build and never push, so callers need no `github.event_name` expression. |
 
 Secrets (all optional, passed explicitly): `REGISTRY_URL`, `REGISTRY_USERNAME`, `REGISTRY_PASSWORD`. An image on `ghcr.io` logs in with the
 job token.

@@ -94,6 +94,15 @@ class Scripts(unittest.TestCase):
         p, out, _ = self.plan(IMAGE="o/app", TRUSTED="false")
         self.assertEqual((p.returncode, out["push"]), (0, "false"), p.stderr)
 
+    def test_no_pull_request_pushes(self):
+        for event, push in (("push", "true"), ("workflow_dispatch", "true"), ("pull_request", "false")):
+            with self.subTest(event=event):
+                p, out, _ = self.plan(EVENT_NAME=event)
+                self.assertEqual((p.returncode, out["push"]), (0, push), p.stderr)
+        conc = next(j for j in WF["jobs"].values())["concurrency"]
+        self.assertEqual(conc["cancel-in-progress"], "${{ github.event_name == 'pull_request' }}")
+        self.assertIn("github.run_id", conc["group"])   # non-PR events never share a group
+
     def test_registry_mirror_config(self):
         script = by_id("plan")["run"]
         with tempfile.TemporaryDirectory() as tmp:
