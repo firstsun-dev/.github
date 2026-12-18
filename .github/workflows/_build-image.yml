@@ -34,7 +34,7 @@ on:
           type=raw,value=latest,enable={{is_default_branch}}
           type=sha,format=short
       push:
-        description: "Push the image. Ignored (never pushes) for a fork pull request."
+        description: "Push the image. Ignored (never pushes) for any pull request."
         type: boolean
         default: true
     secrets:
@@ -55,6 +55,11 @@ jobs:
     name: Build
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || 'ci-heavy' }}
     timeout-minutes: 60
+    # A newer push to the same pull request cancels its running build of the same image. Any other event gets a group of its
+    # own, so pushes and manual runs are neither queued nor cancelled.
+    concurrency:
+      group: build-image-${{ inputs.image }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     permissions:
       contents: read
       packages: write
@@ -79,6 +84,7 @@ jobs:
           IMAGE: ${{ inputs.image }}
           PLATFORMS: ${{ inputs.platforms }}
           PUSH: ${{ inputs.push }}
+          EVENT_NAME: ${{ github.event_name }}
           REGISTRY_URL: ${{ env.TRUSTED == 'true' && secrets.REGISTRY_URL || '' }}
         run: |
           fail() { echo "::error::$1"; exit 1; }
@@ -88,7 +94,7 @@ jobs:
           url="${REGISTRY_URL%/}"
           if ! has_host "$image" && [ -n "$url" ]; then image="$url/$image"; fi
           push=false
-          if [ "$PUSH" = true ] && [ "$TRUSTED" = true ]; then push=true; fi
+          if [ "$PUSH" = true ] && [ "$TRUSTED" = true ] && [ "$EVENT_NAME" != pull_request ]; then push=true; fi
           registry=""
           if has_host "$image"; then registry="${image%%/*}"; fi
           if [ "$push" = true ] && [ -z "$registry" ]; then fail "image has no registry host: name one in image, or pass the REGISTRY_URL secret"; fi
