@@ -20,7 +20,7 @@ A common protocol for preparing, checking and verifying a repository, usable by 
 | 3 | Blocked by a missing or stale prerequisite; not a success |
 
 Verification needs an environment prepared by `./init.sh`. A CI job that runs its own install attests it with `HARNESS_EXTERNAL_ENV=1`
-(HS-ENV-6 to HS-ENV-8).
+(HS-ENV-6 to HS-ENV-8). `HARNESS_OFFLINE=1` is a cooperative request, not network isolation (HS-INIT-8, HS-INIT-13).
 
 `init.sh` is standard where a repository needs it, not mandatory. CI remains the enforcement point.
 

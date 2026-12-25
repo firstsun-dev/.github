@@ -64,8 +64,17 @@ Requirement IDs are stable: a removed ID is never reused. Text without an ID is 
 | `NOT RUN` | Applies but was not executed, with the reason | 3 if the work was required by the invoked mode |
 
 - **HS-OUT-2** Work that did not run MUST NOT be reported as `PASS`, and MUST NOT be omitted.
-- **HS-OUT-3** Output SHOULD be concise. A successful `--check` SHOULD be a few lines. Output of a failing tool MUST remain available.
-- **HS-OUT-4** Output MUST NOT contain secret values or the contents of machine-local configuration files. Names are allowed.
+- **HS-OUT-3** Output SHOULD be concise. A successful `--check` SHOULD be a few lines. A failure MUST always name the gate, the tool's exit
+  status and a command to reproduce it. The tool's own output is shown only as HS-OUT-5 allows.
+- **HS-OUT-4** Output MUST NOT contain secret values or the contents of machine-local configuration files. Names are allowed. This rule takes
+  precedence over every diagnostic, verbose or CI logging option.
+- **HS-OUT-5** Every tool the script runs is *ordinary* or *sensitive*. A tool is sensitive when it can print credentials, machine-local
+  configuration or remote data; this includes dependency installs, Terraform, secret scanners and generators that read local
+  configuration. A tool that is not classified MUST be treated as sensitive.
+  - Ordinary output, such as from a linter or unit tests, MAY be shown, and SHOULD be shown on failure.
+  - Sensitive output MUST NOT be printed in any mode, verbose or CI included. Locally it MAY be kept in a new file readable only by the
+    user, outside the worktree, whose path is printed. In CI it MUST NOT be kept or uploaded.
+- **HS-OUT-6** Pattern-based redaction MAY be an additional measure. It MUST NOT be the reason a sensitive tool's output is treated as safe.
 
 ## 4. Environment state
 
@@ -112,6 +121,7 @@ directory). Several kinds MAY coexist; each Terraform root module counts as its 
   shell profile, a repository file read by developers or agents, or an organization-wide setting. An agent MUST NOT set it to get past
   exit 3. A restored cache of a dependency directory is not a completed install.
 - **HS-ENV-8** CI that runs `./init.sh` before verification gets a marker and needs no attestation. This is the RECOMMENDED form.
+- **HS-ENV-9** A declared generated output that is absent MUST be reported by name whatever the state, including when there is no marker.
 
 ### Readiness marker
 
@@ -124,18 +134,20 @@ directory). Several kinds MAY coexist; each Terraform root module counts as its 
   5. the actual runtime version, where HS-CHECK-3 allows reading it; otherwise the pin alone;
   6. operating system and architecture;
   7. the absolute worktree root;
-  8. extra inputs declared by the repository, such as generator inputs.
+  8. extra inputs declared by the repository, such as generator inputs;
+  9. the package manager or toolchain version, as HS-MARK-8 describes.
 - **HS-MARK-3** `.env` files and secrets MUST NOT be hashed or recorded. Tracked package manager configuration MUST refer to credentials by
   environment variable, never by value.
 - **HS-MARK-4** Initialization MUST follow this order: compute the fingerprint; replace every existing marker with an invalid one; install;
   generate; confirm that all declared outputs exist; write valid markers atomically (write a temporary file in the same directory, then
   rename). A dependency directory that a successful install did not create, such as for a Terraform root without providers, MUST be
-  created to hold its marker. On failure or a catchable signal, an invalid marker MUST be left in every dependency directory that exists.
+  created to hold its marker. A package manager may delete and recreate the directory together with its marker; no marker then exists until
+  success, which is safe because `unconfirmed` is not trusted. On failure or a catchable signal, an invalid marker MUST be left in every dependency directory that exists.
 - **HS-MARK-5** The marker format is private to the implementation. Deleting the marker MUST be sufficient to force re-initialization.
 - **HS-MARK-6** An empty, truncated or otherwise unparsable marker is invalid, and its state is `stale`. A leftover temporary file MUST NOT
   be read as a marker.
 - **HS-MARK-7** Recovery is always to run `./init.sh` again. It MUST succeed from every state in the table below without manual cleanup, unless
-  the original cause persists. No interruption may lead to `ready`, or to verification proceeding without attestation.
+  the original cause persists or HS-ISO-4 requires the user to act. No interruption may lead to `ready`, or to verification proceeding without attestation.
 
 | Interruption | What remains | State | `--verify`, `--full` |
 | --- | --- | --- | --- |
@@ -145,6 +157,11 @@ directory). Several kinds MAY coexist; each Terraform root module counts as its 
 | Killed outright during a later install | Invalid marker, or none if the tool recreated the directory | `stale`, `unconfirmed` or `missing` | exit 3 |
 | Killed after installing, before or while writing markers | Invalid or no marker, perhaps a temporary file | `stale` or `unconfirmed` | exit 3 |
 | With several kinds, killed between marker writes | Some valid markers | worst kind wins (HS-ENV-2) | exit 3 |
+
+- **HS-MARK-8** Initialization MUST record the actual version of each package manager or toolchain it used. Later modes compare it as follows. An
+  exact version pinned in a tracked file, such as `packageManager`, is part of the fingerprint and needs no query. Without such a pin,
+  the other modes that need the environment query the tool, with its automatic download disabled where it supports that; a different version is `stale`.
+  `--check` MUST NOT query it (HS-CHECK-3) and MUST report `WARN` that the version is unverified instead of claiming `ready`.
 
 ## 5. Initialization (default mode)
 
@@ -165,9 +182,10 @@ directory). Several kinds MAY coexist; each Terraform root module counts as its 
 - **HS-INIT-6** Initialization MUST NOT run a Terraform plan or apply, and MUST NOT contact a state backend or HCP Terraform, for reading or
   writing. `-backend=false` alone does not ensure this (HS-INIT-9).
 - **HS-INIT-7** A mode MUST NOT download an executable on each invocation. Tools come from the lockfile, the machine or a cache.
-- **HS-INIT-8** With `HARNESS_OFFLINE=1`, installs MUST use the tool's offline flag and nothing in the script may use the network. If
-  the cache or mirror is insufficient, initialization fails with exit 1; a gate that needs the network is `NOT RUN`,
-  exit 3. Other values have no effect.
+- **HS-INIT-8** `HARNESS_OFFLINE=1` requests *cooperative* offline execution; other values have no effect. The script MUST pass each tool's
+  offline option and disable its known update checks and downloads, and MUST NOT start an operation it knows needs the network. Results:
+  - an operation known in advance to need the network is `NOT RUN`, exit 3;
+  - an install that ran in the tool's offline mode and found the cache or mirror insufficient is `FAIL`, exit 1.
 
 ### Terraform
 
@@ -185,9 +203,18 @@ directory). Several kinds MAY coexist; each Terraform root module counts as its 
   `-backend=false`, `-input=false` or `-lockfile=readonly`, or add `-upgrade`, `-reconfigure`, `-migrate-state` or `-backend-config`; the
   script MUST clear both variables for its own commands. An existing gate that needs state, such as a
   plan, stays a separate documented command and keeps running in CI (HS-CI-3); `--full` MUST report it as `SKIP` and name that command.
-- **HS-INIT-12** Terraform has no offline flag. With `HARNESS_OFFLINE=1`, initialization MUST proceed only when the repository declares a local
-  source (`-plugin-dir`, or a filesystem mirror without direct installation) and every module is local; otherwise it is `FAIL`, exit 1,
-  before Terraform runs. Terraform commands MUST run with `CHECKPOINT_DISABLE=1`.
+- **HS-INIT-12** Terraform has no offline option. With `HARNESS_OFFLINE=1`, initialization MUST run only when the repository declares that
+  providers come from a local source (`-plugin-dir`, or a filesystem mirror without direct installation) and that all modules are
+  local or vendored; otherwise it is `NOT RUN`, exit 3, before Terraform runs. Online, remote modules are installed from the sources the
+  configuration names, with the machine's own credentials. Terraform commands MUST run with `CHECKPOINT_DISABLE=1`.
+
+### Limits of offline mode
+
+- **HS-INIT-13** Cooperative offline execution is not network isolation: a lifecycle script, plugin, test or repository hook can still open a
+  connection. Documentation and output MUST NOT claim otherwise. A caller that needs a guarantee enforces it outside the script, for
+  example with a CI job or container without network. This standard neither requires nor provides a sandbox.
+- **HS-INIT-14** A repository-owned hook that needs the network MUST declare it, so that HS-INIT-8 applies. An undeclared hook is assumed to work
+  offline and its failure is `FAIL`, exit 1.
 
 ### Generated artifacts
 
@@ -202,6 +229,10 @@ directory). Several kinds MAY coexist; each Terraform root module counts as its 
 - **HS-ISO-2** Package manager stores and caches SHOULD be shared between worktrees and MUST NOT be relocated into the worktree by default.
 - **HS-ISO-3** Initialization in different worktrees MUST be safe to run concurrently. Concurrent initialization of the same worktree is
   unsupported; callers MUST serialize it.
+- **HS-ISO-4** Initialization MUST NOT delete a dependency directory itself unless it has established that the directory is inside the
+  worktree, is not a symlink, is git-ignored and untracked, and was created by the package manager for this worktree. It SHOULD use the
+  package manager's own recovery instead. When this cannot be established it MUST change nothing and report `FAIL`, exit 1, with the
+  directory and the command the user can run.
 - **HS-RT-1** A runtime that differs from the repository's pin MUST be reported as `WARN`. Rejecting it is left to the package manager's own
   engine enforcement. The script MUST NOT install or switch runtimes.
 - **HS-RT-2** The script MUST run on macOS with bash 3.2 and on Linux.
@@ -243,11 +274,14 @@ directory). Several kinds MAY coexist; each Terraform root module counts as its 
 ## 9. Templates, versioning and drift
 
 - **HS-TPL-1** A template-based `init.sh` is one file with a repository-owned section and a managed core. The *core body*, meaning the bytes
-  between the two marker lines, is identical in every repository and template using the same template version. Repository-specific
-  behaviour MUST stay outside it.
+  between the two marker lines, is identical in every repository using the same template identity (HS-TPL-2). Templates SHOULD share one
+  core body, and put technology differences in the repository-owned section. A template MAY have its own core body when that is not
+  practical; its documentation MUST give the reason. Repository-specific behaviour MUST stay outside the core.
 - **HS-TPL-2** A template's identity is the pair *template ID* and *template version*, written `<id>@<version>`, for example `node@1.0.0`. The ID
-  names the profile the file was rendered from and matches `[a-z0-9]+(-[a-z0-9]+)*`. All templates released together share one version.
-  The core is delimited by these lines, where `<hash>` is the lowercase hexadecimal SHA-256 of the core body:
+  names the profile the file was rendered from and matches `[a-z0-9]+(-[a-z0-9]+)*`. Templates MAY be
+  versioned together or separately. Nothing may assume that two IDs with the same version have the same core body.
+  The core is delimited by these lines, where `<hash>` is the lowercase hexadecimal SHA-256 of the core body.
+  Tooling compares a file only with the template of the same ID:
 
   ```text
   # >>> firstsun-harness core <id>@<version> sha256:<hash> >>>
@@ -312,4 +346,4 @@ directory). Several kinds MAY coexist; each Terraform root module counts as its 
   [MIGRATION.md](MIGRATION.md#exemption-record). Not having an `init.sh` is not a deviation.
 - **HS-EXM-2** An exemption MUST be approved by a repository maintainer, not by an agent, and MUST have a review date. After that date it no
   longer applies.
-- **HS-EXM-3** HS-ENV-7, HS-INIT-6, HS-OUT-2, HS-OUT-4, HS-MARK-3, HS-CFG-2 and HS-CI-3 MUST NOT be exempted.
+- **HS-EXM-3** HS-ENV-7, HS-INIT-6, HS-ISO-4, HS-OUT-2, HS-OUT-4, HS-MARK-3, HS-CFG-2 and HS-CI-3 MUST NOT be exempted.
