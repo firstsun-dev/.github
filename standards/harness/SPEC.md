@@ -113,13 +113,14 @@ Several kinds MAY coexist. *Declared generated outputs* are the files the reposi
   8. extra inputs declared by the repository, such as generator inputs.
 - **HS-MARK-3** `.env` files and secrets MUST NOT be hashed or recorded. Tracked package manager configuration MUST refer to credentials by
   environment variable, never by value.
-- **HS-MARK-4** Initialization MUST compute the fingerprint before installing, remove all markers before installing or generating, and
-  write them atomically only after every install and generator succeeded and all declared outputs exist. A failed initialization is
-  therefore retried by the next default run.
+- **HS-MARK-4** Initialization MUST compute the fingerprint before installing, invalidate every marker before installing or generating, and
+  write valid markers atomically only after every install and generator succeeded and all declared outputs exist. When it fails or is
+  interrupted by a catchable signal, it MUST leave an invalid marker in every dependency directory that exists, so that the state is `stale`:
+  the next default run retries, and verification is blocked instead of running on a partial environment.
 - **HS-MARK-5** The marker format is private to the implementation. Deleting the marker MUST be sufficient to force re-initialization.
 
-An interrupted initialization can leave a dependency directory without a marker. That state is `unconfirmed`, so `--verify` proceeds with a
-warning; rerun `./init.sh` before relying on its failures.
+An invalid marker is any content that cannot equal a fingerprint. If the process is killed outright during a first install, the directory can
+remain without a marker and reads as `unconfirmed`; rerun `./init.sh` in that case.
 
 ## 5. Initialization (default mode)
 
