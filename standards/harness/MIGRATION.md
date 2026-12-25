@@ -33,13 +33,21 @@ How to bring a repository to [SPEC.md](SPEC.md). Requirements are cited by ID, n
    | Everything else that can fail, including security scans | `--full` |
    | Existing flag | the same flag as a documented addition (HS-CLI-3) |
    | Existing positional argument | a `--verify` scope or a documented flag; update its callers |
-   | Starting a service, plan, deploy | a separate documented command (HS-CLI-8) |
+   | Terraform `init` against the real backend, plan | a separate documented command (HS-INIT-6, HS-INIT-9) |
+   | Starting a service, deploy | a separate documented command (HS-CLI-8) |
 
 4. **Change the script.** Do not overwrite a customized script with a template. Move its logic into the repository-owned section and add the
    managed core, or keep it hand-written and conforming (HS-TPL-8). Review the diff for every baseline gate.
 
-5. **Update every caller in the same change.** CI that installs separately may keep doing so: the state is then `unconfirmed` and
-   verification proceeds with a warning.
+5. **Update every caller in the same change.** In CI, prefer `./init.sh` followed by `./init.sh --full`. A job that keeps its own install has no
+   marker, so verification exits 3 unless that step attests the install (HS-ENV-6, HS-ENV-7):
+
+   ```yaml
+   - run: pnpm install --frozen-lockfile
+   - run: ./init.sh --full
+     env:
+       HARNESS_EXTERNAL_ENV: "1" # the step above completed in this job
+   ```
 
 6. **Check history scans.** A secret scan over git history passes trivially on a shallow clone. Keep or add full history in the CI checkout
    (`fetch-depth: 0` for `actions/checkout`), and see HS-VER-5.

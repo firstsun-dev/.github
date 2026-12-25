@@ -21,7 +21,7 @@ Requirement IDs are stable: a removed ID is never reused. Text without an ID is 
 | Invocation | Purpose | May write | Network |
 | --- | --- | --- | --- |
 | `./init.sh` | Initialize the environment if it is not ready | dependency directories, generated outputs, marker, tool caches | only when initializing |
-| `./init.sh --check` | Structural and readiness report | nothing | never |
+| `./init.sh --check` | Structural and readiness report, not a compliance audit | nothing | never |
 | `./init.sh --verify [scope...]` | Cheap repository-defined checks | build outputs, tool caches | SHOULD NOT need it |
 | `./init.sh --full` | Every gate of the repository | build outputs, tool caches | if a gate needs it |
 | `./init.sh --help`, `-h` | Usage | nothing | never |
@@ -69,16 +69,17 @@ Requirement IDs are stable: a removed ID is never reused. Text without an ID is 
 
 ## 4. Environment state
 
-A *dependency kind* is one package manager's environment, with one *dependency directory* (`node_modules/`, `.venv/`, `.terraform/`).
-Several kinds MAY coexist. *Declared generated outputs* are the files the repository says its generators produce.
+A *dependency kind* is one package manager's environment, with one *dependency directory* (`node_modules/`, `.venv/`, a Terraform data
+directory). Several kinds MAY coexist; each Terraform root module counts as its own kind.
+*Declared generated outputs* are the files the repository says its generators produce.
 
 - **HS-ENV-1** Each kind has exactly one state, the first that matches:
 
 | State | Condition |
 | --- | --- |
-| `not isolated` | The dependency directory is a symlink |
+| `not isolated` | The dependency directory, or a parent of it inside the worktree, is a symlink |
 | `missing` | The dependency directory does not exist |
-| `unconfirmed` | The directory exists without a marker, for example because CI ran its own install |
+| `unconfirmed` | The directory exists without a marker: something else installed it, or an initialization was killed. The two are indistinguishable |
 | `stale` | The marker is unreadable or its fingerprint differs from the current one, the fingerprint cannot be computed, or a declared generated output is absent |
 | `ready` | None of the above |
 
@@ -89,7 +90,7 @@ Several kinds MAY coexist. *Declared generated outputs* are the files the reposi
 | State | default | `--check` | `--verify`, `--full` |
 | --- | --- | --- | --- |
 | `ready` | Do nothing, say so, exit 0 | `PASS` | Proceed |
-| `unconfirmed` | Initialize | `WARN` | `WARN` and proceed |
+| `unconfirmed` | Initialize | `WARN` | `NOT RUN`, "run ./init.sh", exit 3, unless attested under HS-ENV-6 |
 | `stale` | Initialize | `WARN` | `NOT RUN`, "run ./init.sh", exit 3 |
 | `missing` | Initialize | `WARN` | `NOT RUN`, "run ./init.sh", exit 3 |
 | `not isolated` | `FAIL` with the fix, install nothing, exit 1 | `WARN` with the fix | `NOT RUN` with the fix, exit 3 |
@@ -97,7 +98,20 @@ Several kinds MAY coexist. *Declared generated outputs* are the files the reposi
 - **HS-ENV-4** A repository with neither a dependency kind nor generated outputs needs no environment. The default mode MUST say so, point to
   `--verify` and `--full`, and exit 0; the other modes proceed.
 - **HS-ENV-5** A repository with generated outputs but no dependency kind has no marker. It is `ready` when all declared outputs exist and
-  `missing` otherwise. Content staleness is not detected in this case and SHOULD be covered by a check.
+  `missing` otherwise. Its generators MUST write outputs atomically, so that an interrupted run cannot leave a partial file that reads as
+  `ready`. Content staleness is not detected in this case and SHOULD be covered by a check.
+
+### Environments installed by the caller
+
+- **HS-ENV-6** A caller that installed the environment itself, typically CI, MAY attest it by setting `HARNESS_EXTERNAL_ENV=1` for the
+  verification command. The effect is limited to this: `--verify`, `--full` and added modes treat `unconfirmed` as `WARN` and proceed. The
+  attestation MUST NOT change the response to `not isolated`, `missing` or `stale`, and a declared generated output that is absent is
+  still `NOT RUN`, exit 3. Other values have no effect. The default mode and `--check` ignore the variable.
+- **HS-ENV-7** The caller MUST attest only an environment that a lockfile-frozen install (HS-INIT-4) completed successfully in the same job,
+  from the same checkout, with a failed install ending the job. It MUST set the variable on the verification step only, never in a
+  shell profile, a repository file read by developers or agents, or an organization-wide setting. An agent MUST NOT set it to get past
+  exit 3. A restored cache of a dependency directory is not a completed install.
+- **HS-ENV-8** CI that runs `./init.sh` before verification gets a marker and needs no attestation. This is the RECOMMENDED form.
 
 ### Readiness marker
 
@@ -106,21 +120,31 @@ Several kinds MAY coexist. *Declared generated outputs* are the files the reposi
   1. lockfiles;
   2. manifests, including workspace member manifests;
   3. repository-tracked package manager configuration (`.npmrc`, `pnpm-workspace.yaml`);
-  4. runtime pins (`.nvmrc`, `.node-version`, `.python-version`);
-  5. the actual runtime version;
+  4. runtime pins (`.nvmrc`, `.node-version`, `.python-version`, `.terraform-version`);
+  5. the actual runtime version, where HS-CHECK-3 allows reading it; otherwise the pin alone;
   6. operating system and architecture;
   7. the absolute worktree root;
   8. extra inputs declared by the repository, such as generator inputs.
 - **HS-MARK-3** `.env` files and secrets MUST NOT be hashed or recorded. Tracked package manager configuration MUST refer to credentials by
   environment variable, never by value.
-- **HS-MARK-4** Initialization MUST compute the fingerprint before installing, invalidate every marker before installing or generating, and
-  write valid markers atomically only after every install and generator succeeded and all declared outputs exist. When it fails or is
-  interrupted by a catchable signal, it MUST leave an invalid marker in every dependency directory that exists, so that the state is `stale`:
-  the next default run retries, and verification is blocked instead of running on a partial environment.
+- **HS-MARK-4** Initialization MUST follow this order: compute the fingerprint; replace every existing marker with an invalid one; install;
+  generate; confirm that all declared outputs exist; write valid markers atomically (write a temporary file in the same directory, then
+  rename). A dependency directory that a successful install did not create, such as for a Terraform root without providers, MUST be
+  created to hold its marker. On failure or a catchable signal, an invalid marker MUST be left in every dependency directory that exists.
 - **HS-MARK-5** The marker format is private to the implementation. Deleting the marker MUST be sufficient to force re-initialization.
+- **HS-MARK-6** An empty, truncated or otherwise unparsable marker is invalid, and its state is `stale`. A leftover temporary file MUST NOT
+  be read as a marker.
+- **HS-MARK-7** Recovery is always to run `./init.sh` again. It MUST succeed from every state in the table below without manual cleanup, unless
+  the original cause persists. No interruption may lead to `ready`, or to verification proceeding without attestation.
 
-An invalid marker is any content that cannot equal a fingerprint. If the process is killed outright during a first install, the directory can
-remain without a marker and reads as `unconfirmed`; rerun `./init.sh` in that case.
+| Interruption | What remains | State | `--verify`, `--full` |
+| --- | --- | --- | --- |
+| Before any install changed the disk, first install | No dependency directory | `missing` | exit 3 |
+| Install or generator fails, or catchable signal (INT, TERM, HUP) | Invalid marker, if the directory exists | `stale` or `missing` | exit 3 |
+| Killed outright (`SIGKILL`, out of memory, power loss) during the first install | Partial directory, no marker | `unconfirmed` | exit 3 |
+| Killed outright during a later install | Invalid marker, or none if the tool recreated the directory | `stale`, `unconfirmed` or `missing` | exit 3 |
+| Killed after installing, before or while writing markers | Invalid or no marker, perhaps a temporary file | `stale` or `unconfirmed` | exit 3 |
+| With several kinds, killed between marker writes | Some valid markers | worst kind wins (HS-ENV-2) | exit 3 |
 
 ## 5. Initialization (default mode)
 
@@ -136,12 +160,34 @@ remain without a marker and reads as `unconfirmed`; rerun `./init.sh` in that ca
 | pnpm | `pnpm install --frozen-lockfile --prefer-offline` |
 | npm | `npm ci --prefer-offline` |
 | uv | `uv sync --locked` |
-| Terraform | `terraform init -backend=false -input=false -lockfile=readonly` |
+| Terraform | `terraform init -backend=false -input=false -lockfile=readonly`, under HS-INIT-9 to HS-INIT-12 |
 
-- **HS-INIT-6** Initialization MUST NOT run a Terraform plan or apply, or reach a remote state backend.
+- **HS-INIT-6** Initialization MUST NOT run a Terraform plan or apply, and MUST NOT contact a state backend or HCP Terraform, for reading or
+  writing. `-backend=false` alone does not ensure this (HS-INIT-9).
 - **HS-INIT-7** A mode MUST NOT download an executable on each invocation. Tools come from the lockfile, the machine or a cache.
 - **HS-INIT-8** With `HARNESS_OFFLINE=1`, installs MUST use the tool's offline flag and nothing in the script may use the network. If
-  the cache is insufficient, initialization fails with exit 1; a gate that needs the network is `NOT RUN`, exit 3. Other values have no effect.
+  the cache or mirror is insufficient, initialization fails with exit 1; a gate that needs the network is `NOT RUN`,
+  exit 3. Other values have no effect.
+
+### Terraform
+
+- **HS-INIT-9** `terraform init -backend=false` still contacts the backend when the data directory records an earlier backend
+  initialization. Initialization MUST therefore use a data directory without such a record. It SHOULD use a dedicated one, by setting
+  `TF_DATA_DIR` to `.terraform/harness` for its own commands and for gates such as `terraform validate`, which also leaves an operator's
+  initialized `.terraform/` untouched. Otherwise it MUST check for the record (`terraform.tfstate` in the data directory) and report
+  `NOT RUN`, exit 3, when there is one. That data directory is the dependency directory and MUST stay inside the worktree.
+- **HS-INIT-10** Provider installation follows the repository's and the machine's configuration. Initialization MUST respect
+  `TF_CLI_CONFIG_FILE`, a `provider_installation` block and `TF_PLUGIN_CACHE_DIR`, and MUST NOT override them. A repository MAY add
+  `-plugin-dir` or set a tracked, credential-free CLI configuration in its own section. A shared plugin cache is a cache under HS-ISO-2;
+  Terraform does not guarantee that concurrent initializations can share it, so a repository that uses one SHOULD serialize them.
+- **HS-INIT-11** The lock file MUST hold the checksums for every supported platform and for the mirror in use; a maintainer records them with
+  `terraform providers lock`, never initialization. A root that uses no providers needs no lock file. A repository-added option, `TF_CLI_ARGS` or `TF_CLI_ARGS_init` MUST NOT weaken
+  `-backend=false`, `-input=false` or `-lockfile=readonly`, or add `-upgrade`, `-reconfigure`, `-migrate-state` or `-backend-config`; the
+  script MUST clear both variables for its own commands. An existing gate that needs state, such as a
+  plan, stays a separate documented command and keeps running in CI (HS-CI-3); `--full` MUST report it as `SKIP` and name that command.
+- **HS-INIT-12** Terraform has no offline flag. With `HARNESS_OFFLINE=1`, initialization MUST proceed only when the repository declares a local
+  source (`-plugin-dir`, or a filesystem mirror without direct installation) and every module is local; otherwise it is `FAIL`, exit 1,
+  before Terraform runs. Terraform commands MUST run with `CHECKPOINT_DISABLE=1`.
 
 ### Generated artifacts
 
@@ -167,44 +213,60 @@ remain without a marker and reads as `unconfirmed`; rerun `./init.sh` in that ca
 
 - **HS-CHECK-1** `--check` MUST be read-only: it creates and modifies nothing, including caches and the git index.
 - **HS-CHECK-2** It MUST NOT use the network, install, run tests or scan git history.
-- **HS-CHECK-3** It MUST NOT run a command that can download itself. Package managers are detected with `command -v`, not executed, because
-  a corepack shim can use the network even for `--version`. `node -v` is allowed.
+- **HS-CHECK-3** It MUST execute only shell builtins, standard text and file utilities, git commands that only read (with
+  `GIT_OPTIONAL_LOCKS=0`, so the index is not refreshed), and the version query of a language runtime such as `node -v`. It MUST NOT
+  execute, even for `--version`:
+  - a package manager or package runner (pnpm, npm, npx, corepack, uv, pip) or Terraform. They are detected with `command -v`;
+  - a project script or a tool from a dependency directory;
+  - a runtime reached through a version-manager shim that can install on demand, unless that is disabled for the call.
+
+  When this prevents computing a fingerprint, `--check` reports `stale` and gives the reason. Other modes MAY query such a runtime.
 - **HS-CHECK-4** Only these are structural failures (`FAIL`, exit 1): a declared required file or path is absent; a tracked symlink is
   broken; the managed core markers are malformed (HS-TPL-3).
 - **HS-CHECK-5** Everything else it finds is `WARN` with exit 0, including an absent tool, any state other than `ready`, an absent `.env`,
-  and a locally modified managed core.
+  and a locally modified managed core. The core is examined only against the hash in its own opening line.
 - **HS-CHECK-6** Structure MUST be validated deterministically, not by asking a language model to inspect files.
 - **HS-CHECK-7** It SHOULD finish in under one second. This is a target, not a gate.
+- **HS-CHECK-8** A repository's own additions to `--check` are bound by HS-CHECK-1 to HS-CHECK-3. A check that needs anything else belongs in
+  `--verify` or `--full`.
 
 ## 8. Verification (`--verify`, `--full`)
 
 - **HS-VER-1** Verification MUST NOT install or initialize. It follows HS-ENV-3; an added mode that needs the environment does the same.
 - **HS-VER-2** `--verify` MUST contain only cheap checks. It is evidence for the scopes it ran and nothing broader.
 - **HS-VER-3** `--full` MUST be a superset of `--verify` and MUST contain every gate the repository had before adoption, including security.
+  The only exception is a gate that needs remote state (HS-INIT-11).
 - **HS-VER-4** A gate whose tool or prerequisite is missing is `NOT RUN` with exit 3, never `PASS` or a silent omission.
 - **HS-VER-5** A gate that needs git history MUST detect a shallow clone and report `NOT RUN` instead of passing on partial history.
 - **HS-VER-6** Verification SHOULD NOT modify tracked files. Formatters run in check mode.
 
 ## 9. Templates, versioning and drift
 
-- **HS-TPL-1** A template-based `init.sh` is one file with a repository-owned section and a managed core. The core is byte-identical in every
-  repository and profile using the same template version. Repository-specific behaviour MUST stay outside it.
-- **HS-TPL-2** The core is delimited by these lines, where `<version>` is the template version and `<hash>` is the lowercase hexadecimal
-  SHA-256 of every byte after the opening line's newline and before the closing line:
+- **HS-TPL-1** A template-based `init.sh` is one file with a repository-owned section and a managed core. The *core body*, meaning the bytes
+  between the two marker lines, is identical in every repository and template using the same template version. Repository-specific
+  behaviour MUST stay outside it.
+- **HS-TPL-2** A template's identity is the pair *template ID* and *template version*, written `<id>@<version>`, for example `node@1.0.0`. The ID
+  names the profile the file was rendered from and matches `[a-z0-9]+(-[a-z0-9]+)*`. All templates released together share one version.
+  The core is delimited by these lines, where `<hash>` is the lowercase hexadecimal SHA-256 of the core body:
 
   ```text
-  # >>> firstsun-harness core <version> sha256:<hash> >>>
+  # >>> firstsun-harness core <id>@<version> sha256:<hash> >>>
   # <<< firstsun-harness core <<<
   ```
 
-- **HS-TPL-3** Markers are malformed when there is not exactly one of each, they are out of order, or the opening line cannot be parsed. A
-  file with neither marker is *unmanaged*, which is allowed and is not malformed.
-- **HS-TPL-4** The core MUST state the template version and the specification `major.minor` it implements.
-- **HS-TPL-5** Tooling MUST classify a file as `modified` (hash mismatch), `outdated` (intact, other template version), `current` or
-  `unmanaged`. `modified` takes precedence over `outdated`.
-- **HS-TPL-6** An update MUST replace only the core, and MUST refuse a `modified`, `unmanaged` or malformed file.
+- **HS-TPL-3** Markers are malformed when there is not exactly one of each, they are out of order, or the opening line cannot be parsed,
+  including a missing ID. A file with neither marker is *unmanaged*, which is allowed and is not malformed.
+- **HS-TPL-4** The core MUST state the specification `major.minor` it implements. `--help` MUST show the template identity from the opening line.
+- **HS-TPL-5** Tooling MUST report the identity with one status, the first that matches: `malformed`; `unmanaged`; `modified` (hash
+  mismatch); `unknown` (the tooling has no template with that ID); `outdated` (other template version); `current`. The status covers the core
+  only. The repository-owned section is expected to differ from its template and MUST NOT be reported as drift.
+- **HS-TPL-6** An update MUST replace only the core body, version and hash, and MUST preserve the ID and every byte outside the core. It
+  MUST refuse a `malformed`, `unmanaged`, `modified` or `unknown` file. Moving to another template ID is a manual migration, not an update.
 - **HS-TPL-7** Status, update and the script itself MUST NOT download template code.
 - **HS-TPL-8** A hand-written `init.sh` MAY conform without the template.
+- **HS-TPL-9** Compliance and drift are audited separately from `--check`, by template tooling or a review, on demand or in CI. Only an audit
+  compares a file with released templates, other versions or this specification. It MUST be read-only, MUST NOT be a startup step, and MUST
+  NOT be invoked by any `init.sh` mode other than `--full`, where a repository MAY include it.
 - **HS-VSN-1** This specification uses semantic versioning. MAJOR changes break a conforming script or its callers; MINOR changes add
   compatible requirements or options; PATCH changes only clarify. Templates and skills are versioned separately.
 - **HS-VSN-2** Unmerged work MUST be referenced by full commit SHA, never by branch name.
@@ -250,4 +312,4 @@ remain without a marker and reads as `unconfirmed`; rerun `./init.sh` in that ca
   [MIGRATION.md](MIGRATION.md#exemption-record). Not having an `init.sh` is not a deviation.
 - **HS-EXM-2** An exemption MUST be approved by a repository maintainer, not by an agent, and MUST have a review date. After that date it no
   longer applies.
-- **HS-EXM-3** HS-OUT-2, HS-OUT-4, HS-MARK-3, HS-CFG-2 and HS-CI-3 MUST NOT be exempted.
+- **HS-EXM-3** HS-ENV-7, HS-INIT-6, HS-OUT-2, HS-OUT-4, HS-MARK-3, HS-CFG-2 and HS-CI-3 MUST NOT be exempted.
