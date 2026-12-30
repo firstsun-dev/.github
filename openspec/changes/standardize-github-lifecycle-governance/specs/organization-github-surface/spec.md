@@ -26,7 +26,7 @@ The repository SHALL provide structured issue forms for bugs, enhancements, feat
 
 ### Requirement: Pull requests use one organization engineering checklist
 
-The shared PR template SHALL prompt for concise description, change type, engineering-standard checks, acceptance evidence and related issues. Governed PRs SHALL distinguish spec-only from implementation changes and use native draft/review/check state. Every governed PR SHALL have a verified formal GitHub Development relation to an appropriately scoped Issue. Text references alone SHALL NOT satisfy that requirement.
+The shared PR template SHALL prompt for concise description, change type, engineering-standard checks, acceptance evidence and related issues. Governed PRs SHALL distinguish spec-only from implementation changes, allow explicitly authorized classification exceptions for bot or routine non-normative work, and use native draft/review/check state. Every governed PR SHALL have a verified formal GitHub Development relation to an appropriately scoped Issue. Text references alone SHALL NOT satisfy that requirement.
 
 #### Scenario: A pull request is opened using the shared template
 - **WHEN** the template is applied
@@ -38,7 +38,7 @@ The shared PR template SHALL prompt for concise description, change type, engine
 
 ### Requirement: Managed open Issues use one canonical status label
 
-Managed open issues SHALL use exactly one of status:backlog, status:planning, status:spec-review, status:ready, status:implementing, status:review, status:approved or status:blocked. Priority and optional area/risk labels SHALL be orthogonal. Closed Issue state/reason is terminal and no status:done is required. PRs SHALL NOT maintain competing status labels.
+Managed open issues SHALL use exactly one of status:backlog, status:planning, status:spec-review, status:ready, status:implementing, status:review or status:approved. The blocked label, priority and optional area/risk labels SHALL be orthogonal. blocked SHALL preserve the existing lifecycle status and suppress automated handoffs. Closed Issue state/reason is terminal and no status:done is required. PRs SHALL NOT maintain competing status labels.
 
 #### Scenario: An issue has two statuses or no canonical status
 - **WHEN** reconciliation detects inconsistent or missing status on a managed open issue
@@ -52,14 +52,21 @@ Managed open issues SHALL use exactly one of status:backlog, status:planning, st
 
 #### Scenario: Work is blocked or reopened
 - **WHEN** authorization, dependencies, quota or evidence prevents progress
-- **THEN** status:blocked records the reason and prior recoverable stage
-- **AND** resume requires authorized resolution and fresh evidence
+- **THEN** blocked SHALL be applied alongside the existing status:* label, with the reason and resolution criteria recorded
+- **AND** automated dispatch, correction, review handoff and merge execution SHALL stop
+- **AND** removing blocked SHALL require authorized resolution and fresh evidence; removal alone SHALL NOT authorize dispatch or merge
 - **WHEN** a closed issue is reopened
 - **THEN** it defaults to backlog unless evidence supports another authorized stage
 
 ### Requirement: Native PR evidence determines readiness and completion
 
-Governed PRs SHALL classify as spec or implementation, with optional independent labels. Draft/ready, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. Specification PRs SHALL formally link to a scoped specification Issue, and implementation PRs SHALL formally link to scoped delivery Issues. If merging can close the linked Issue before broader acceptance, the broader work SHALL be tracked separately; the native Development relation SHALL NOT be removed as a workaround. A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
+OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementation/delivery PRs SHALL classify as implementation. The two labels SHALL be mutually exclusive. Bot, routine maintenance and non-normative documentation PRs MAY omit both only after authorized triage records an exception and reason. Exceptions SHALL retain formal Development links, applicable review/checks and explicit owner merge authorization, and SHALL NOT receive automated spec/implementation dispatch or automatic merge. Draft/ready, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. Specification PRs SHALL formally link to a scoped specification Issue, and implementation PRs SHALL formally link to scoped delivery Issues. If merging can close the linked Issue before broader acceptance, the broader work SHALL be tracked separately; the native Development relation SHALL NOT be removed as a workaround. A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
+
+#### Scenario: A bot or routine non-normative PR is a classification exception
+- **WHEN** authorized triage records the classification exception and reason in GitHub
+- **THEN** spec and implementation labels MAY both be absent
+- **AND** formal Development relation, applicable checks/review and explicit owner merge authorization SHALL still be required
+- **AND** the router SHALL NOT dispatch spec/implementation agents or automatically merge the PR
 
 #### Scenario: A PR lacks a formal Development relation
 - **WHEN** a governed PR has only a body reference, branch naming convention, or timeline cross-reference, or lacks a verified native Issue relationship
@@ -84,16 +91,22 @@ Governed PRs SHALL classify as spec or implementation, with optional independent
 
 ### Requirement: Project is a derived view
 
-Project Status SHALL project the Issue's canonical status and native state, using the mapping in design.md. Project edits SHALL NOT authorize agent actions; mismatches and unavailable access SHALL be reported without guessing.
+Project Status SHALL project the Issue's canonical status and native state, using the mapping in design.md; blocked SHALL NOT change the projected stage. Issue priority:P0–P3 labels SHALL be the sole canonical priority source (at most one; none means untriaged). When enabled, Project Priority SHALL be projected one-way from the verified Issue label. P0–P2 map directly; P3 and unassigned clear the field until a separately authorized P3 option is available. Project edits SHALL NOT write back to Issue labels or authorize agent actions; mismatches, ambiguous priority and unavailable access SHALL be reported without guessing.
 
 #### Scenario: An open issue is shown as Done
 - **WHEN** a Project status conflicts with native Issue state and the canonical label
 - **THEN** the projector SHALL derive the correct status or report missing evidence
 - **AND** it SHALL NOT close the issue merely because the Project shows Done
 
+#### Scenario: Project Priority is changed or an Issue has conflicting priority labels
+- **WHEN** a Project edit disagrees with the Issue priority or multiple priority labels exist
+- **THEN** the projector SHALL NOT modify Issue labels from Project edits
+- **AND** a verified single priority MAY be projected back to Project; ambiguity SHALL be reported for authorized Issue triage
+- **AND** priority edits SHALL NOT trigger execution
+
 ### Requirement: AI handoffs enforce role and approval boundaries
 
-A GitHub event SHALL trigger only a verified eligible action. Firstsun PM SHALL remain read-only; coding workers and Engineering Executor SHALL act only within approved scope and least privilege; independent reviewers SHALL NOT self-approve implementation. Owner or explicitly delegated authorized identity SHALL approve exact-SHA merges and separate production changes. Notifications SHALL NOT grant authority.
+A GitHub event SHALL trigger only a verified eligible action. Firstsun PM SHALL remain read-only; coding workers and Engineering Executor SHALL act only within approved scope and least privilege; independent reviewers SHALL NOT self-approve implementation. Owner or explicitly delegated authorized identity SHALL approve exact-SHA merges and separate production changes. Notifications SHALL NOT grant authority. Before automated dispatch or merge execution, the router SHALL re-read the linked Issue status and blocked label, PR classification and Development relation; a blocker or classification exception SHALL suppress automated handoff/merge.
 
 #### Scenario: A label requests execution without approval
 - **WHEN** status:ready or status:approved is added by an unauthorized actor or lacks verified scope/approval evidence

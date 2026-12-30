@@ -3,7 +3,7 @@
 ## Phase 0 — specification PR only
 - [x] Draft canonical Issue/PR labels, state machine, Project projection, role boundaries and event matrix.
 - [x] Record existing Project #6 values and current shared form labels; identify migration risks.
-- [ ] Owner reviews/approves the spec PR. Verify formal Development relation #117 ↔ #118; #117 is the specification-approval Issue. Track rollout in separate Issue(s) after approval.
+- [ ] Owner reviews/approves the spec PR. Verify formal Development relation #117 ↔ #118; #117 is the central governance specification-approval Issue. Track later implementation/rollout in linked work Issues, not another governance specification.
 
 ## Phase 1 — read-only inventory (after spec approval)
 - [ ] Inventory all non-archived repos and their label definitions, usage on Issues/PRs, Issue Type support, Project membership/status/priority and Development references.
@@ -12,10 +12,10 @@
 
 ## Phase 2 — additive pilot (separate implementation PRs)
 - [ ] Add canonical definitions in owning configuration, not ad hoc drift. Verify Type assignment, label permissions and PR template changes on pilot.
-- [ ] Implement/verify one-way Project projection and guarded event adapter in owning repos; no independent task database.
-- [ ] Run shadow-mode event routing and dry-run label migration; test multi-label deliveries, duplicate/reordered deliveries, unauthorized actors, fork/untrusted content, stale SHA, missing checks, review changes and no auto-close from spec.
-- [ ] Verify native bidirectional Development relations for every spec and implementation PR (including rejected text-only and missing-link cases); validate scoped Issue closure plus separate wider acceptance tracking; verify approved merge exact-SHA guard, three-round bound, failure recovery and notification privacy; verify agent transport before enabling it.
-- [ ] Obtain owner pilot verdict and rollout approval; record evidence in #117.
+- [ ] Implement/verify one-way Issue → Project Status/Priority projection (P0–P3 canonical Issue labels, P3/unassigned clearing, no reverse writes) and guarded event adapter in owning repos; no independent task database.
+- [ ] Run shadow-mode event routing and dry-run label migration; test multi-label deliveries, duplicate/reordered deliveries, unauthorized actors, fork/untrusted content, stale SHA, missing checks, review changes, blocked overlay and authorized recovery, priority conflicts/Project edits, and spec closure limited to its scoped Issue.
+- [ ] Verify native bidirectional Development relations for all governed PRs, including classification exceptions; test exception triage, no auto-dispatch/merge, and mutually exclusive spec/implementation; verify formal relations for every spec and implementation PR (including rejected text-only and missing-link cases); validate scoped Issue closure plus separate wider acceptance tracking; verify approved merge exact-SHA guard, three-round bound, failure recovery and notification privacy; verify agent transport before enabling it.
+- [ ] Obtain owner pilot verdict and rollout approval; record evidence in the dedicated implementation/rollout Issue(s), cross-referenced to #117.
 
 ## Phase 3 — rollout and retirement
 - [ ] Migrate non-archived repositories in approved batches, preserve legacy compatibility until dependents migrated. Flag ambiguous items rather than dispatching them.
