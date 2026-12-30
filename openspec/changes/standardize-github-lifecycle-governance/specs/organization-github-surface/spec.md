@@ -38,7 +38,7 @@ The shared PR template SHALL prompt for concise description, change type, engine
 
 ### Requirement: Managed open Issues use one canonical status label
 
-Managed open issues SHALL use exactly one of status:backlog, status:planning, status:spec-review, status:spec-approved, status:ready, status:implementing, status:review or status:approved. The blocked label, priority and optional area/risk labels SHALL be orthogonal. blocked SHALL preserve the existing lifecycle status and suppress automated handoffs. Closed Issue state/reason is terminal and no status:done is required. PRs SHALL NOT maintain competing status labels.
+Managed open issues SHALL use exactly one of status:backlog, status:planning, status:spec-review, status:spec-approved, status:ready, status:implementing, status:review or status:approved. Work kind (specification, delivery, verification or non-dispatch tracking) SHALL be explicitly recorded on the Issue and verified against an authorized decision, not inferred from title/status or untrusted text. Only delivery Issues SHALL enter status:ready and qualify for coding dispatch. Verification Issues SHALL use planning → review → closed. The blocked label, priority and optional area/risk labels SHALL be orthogonal. blocked SHALL preserve the existing lifecycle status and suppress automated handoffs. Closed Issue state/reason is terminal and no status:done is required. PRs SHALL NOT maintain competing status labels.
 
 #### Scenario: An issue has two statuses or no canonical status
 - **WHEN** reconciliation detects inconsistent or missing status on a managed open issue
@@ -49,7 +49,7 @@ Managed open issues SHALL use exactly one of status:backlog, status:planning, st
 - **WHEN** a spec PR passes independent review and applicable checks and the owner records exact-SHA approval or an eligible delegated PM records a low-risk merge decision backed by separate authorized independent approval
 - **THEN** the open specification Issue SHALL move to status:spec-approved; only owner or eligible low-risk PM MAY merge
 - **AND** after authorized merge the scoped spec Issue closes natively; only a separate open delivery Issue with separately authorized implementation scope MAY move to status:ready
-- **AND** a documented authorized no-spec waiver MAY permit a delivery Issue to enter status:ready; no deployment is authorized by either path
+- **AND** a documented authorized no-spec waiver SHALL exempt only the specification requirement; a delivery Issue MAY enter status:ready only with (approved merged spec OR authorized waiver) AND independently authorized implementation scope AND no blocker; neither path authorizes deployment
 
 #### Scenario: Work is blocked or reopened
 - **WHEN** authorization, dependencies, quota or evidence prevents progress
@@ -85,6 +85,12 @@ OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementa
 - **THEN** prior SHA-bound review/merge authorization SHALL be invalidated
 - **AND** required checks and independent review SHALL be re-evaluated
 
+#### Scenario: An implementation PR closes without merge
+- **WHEN** a linked implementation PR is closed without merge
+- **THEN** approval and merge eligibility for the old PR SHALL be revoked; the delivery Issue SHALL NOT be marked completed
+- **AND** the Issue SHALL return to implementing only if an authorized active replacement exists, to planning if replanning is necessary, or retain its stage with blocked when disposition is uncertain
+- **AND** closure alone SHALL NOT trigger new coding dispatch
+
 #### Scenario: Merge is not final acceptance
 - **WHEN** an implementation PR merges and operational validation remains
 - **THEN** a separately scoped broader or verification Issue established before merge SHALL remain open for post-merge acceptance
@@ -107,12 +113,12 @@ Project Status SHALL project the Issue's canonical status and native state, usin
 
 ### Requirement: AI handoffs enforce role and approval boundaries
 
-A GitHub event SHALL trigger only a verified eligible action. PM SHALL own planning, Issue and docs-only spec PR writes, risk assessment and acceptance evidence/status; PM SHALL NOT write implementation code or authorize or execute production changes. Engineering Executor and coding workers SHALL implement approved scope and write execution evidence but SHALL NOT merge. Independent reviewers SHALL NOT approve their own changes. Only the owner or PM SHALL execute merge; PM SHALL do so only for demonstrably low-risk work under explicit bounded owner delegation, independent review, passing applicable checks and current exact-SHA approval without self-approval. Medium/high/unknown risk SHALL be owner-only. Owner alone SHALL authorize production changes; notifications and labels SHALL NOT grant authority. No CI/review/label event SHALL itself execute merge.
+A GitHub event SHALL trigger only a verified eligible action. PM SHALL own planning, Issue and docs-only spec PR writes, risk assessment and acceptance evidence/status; PM SHALL NOT write implementation code or authorize or execute production changes. Engineering Executor and coding workers SHALL implement approved scope and write execution evidence but SHALL NOT merge or write canonical Issue status or blocked. Only Owner/PM or a narrowly authorized router SHALL write verified canonical transitions; router SHALL NOT originate approval. Independent reviewers SHALL NOT approve their own changes. Only the owner or PM SHALL execute merge; PM SHALL do so only for demonstrably low-risk work under explicit bounded owner delegation, independent review, passing applicable checks and current exact-SHA approval without self-approval. Medium/high/unknown risk SHALL be owner-only. Owner alone SHALL authorize production changes; notifications and labels SHALL NOT grant authority. No CI/review/label event SHALL itself execute merge.
 
 #### Scenario: Initial planning and coding dispatch precede PR creation
 - **WHEN** authorized planning begins
 - **THEN** PM SHALL determine whether OpenSpec is required and create a docs-only spec PR on a formally linked branch if required
-- **AND** authorized delivery SHALL require a scoped open Issue, approved implementation scope and Development branch before code writes, not a pre-existing PR
+- **AND** authorized delivery SHALL require a verified delivery work kind, scoped open Issue, independently approved implementation scope, approved merged spec or authorized no-spec waiver, no blocker and Development branch before code writes, not a pre-existing PR
 - **AND** once a PR exists, formal bidirectional relation, classification and current SHA SHALL be verified before PR-specific review/merge handoff
 
 #### Scenario: A label requests execution without approval
@@ -138,15 +144,15 @@ A GitHub event SHALL trigger only a verified eligible action. PM SHALL own plann
 
 ### Requirement: Event routing is authenticated, idempotent and bounded
 
-The router SHALL authenticate events, allowlist eligible sources and actors, re-read current GitHub state, serialize actions per work item and deduplicate deliveries/equivalent actions. GitHub SHALL remain the authoritative task store; no separate status database SHALL be required. Notifications SHALL be sanitized. Automated fix/review cycles SHALL stop at three rounds across events and SHAs unless owner explicitly approves a new cycle. Events SHALL route by PR classification, current SHA and authorized phase: PM handles spec corrections, Executor handles scoped implementation corrections, approved exceptions are manually triaged by PM, and unknown/conflicting classifications SHALL NOT dispatch.
+The router SHALL authenticate events, allowlist eligible sources and actors, re-read current GitHub state, serialize actions per work item and deduplicate deliveries/equivalent actions. GitHub SHALL remain the authoritative task store; no separate status database SHALL be required. Notifications SHALL be sanitized. Only launched automated correction rounds SHALL count toward the maximum of three per approved work cycle across events and SHAs. Initial review, post-correction verification including final review after the third correction, duplicate events and read-only reconciliation SHALL NOT consume this budget. If third correction fails verification, automation SHALL set blocked and wait for Owner decision; a fourth correction SHALL require explicit approval of a new cycle. New SHA or approval/gate revision SHALL NOT reset budget. Events SHALL route by PR classification, current SHA and authorized phase: PM handles spec corrections, Executor handles scoped implementation corrections, approved exceptions are manually triaged by PM, and unknown/conflicting classifications SHALL NOT dispatch.
 
 #### Scenario: Multiple label events or duplicate deliveries arrive
 - **WHEN** multiple labels are changed or deliveries replay/out of order
-- **THEN** the router SHALL reconcile the final verified state and execute at most one eligible handoff per scope revision/head SHA
-- **AND** transient or untrusted events SHALL NOT authorize dispatch
+- **THEN** the router SHALL reconcile the final verified state and execute at most one equivalent eligible handoff per work item + scope revision + head SHA (where applicable) + action kind + applicable gate/approval revision
+- **AND** verified material gate changes or approval dismissal MAY create a new gate/approval revision permitting required same-SHA re-review; duplicate deliveries SHALL NOT create a new revision or reset correction budget; transient or untrusted events SHALL NOT authorize dispatch
 
 #### Scenario: Review or transport fails repeatedly
-- **WHEN** correction budget is exhausted, an event outcome is uncertain or transport/auth is unavailable
+- **WHEN** the third correction fails verification, an event outcome is uncertain or transport/auth is unavailable
 - **THEN** automation SHALL pause, report/record blocker and request owner decision
 - **AND** read-only reconciliation SHALL detect missed events without duplicate actions
 
