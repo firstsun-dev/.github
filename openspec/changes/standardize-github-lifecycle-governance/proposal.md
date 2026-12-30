@@ -1,0 +1,31 @@
+# Proposal: Standardize GitHub lifecycle governance
+
+## Status
+
+Proposed, documentation only. Tracking issue: [#117](https://github.com/firstsun-dev/.github/issues/117). This PR requests specification approval, not permission to mutate labels, Projects, agent credentials, pipelines, or deployments.
+
+## Why
+
+One requirement can have multiple specification and implementation PRs. A label, Project column, PR review or merged design alone does not prove delivery. The 2026-12-30 issue audit found inconsistent Project status, missing classifications and premature closing references. A single handoff protocol is needed across repositories and AI providers.
+
+## Decisions
+
+- GitHub Issues, linked Development branches/PRs, native review/check/deployment records are the source of truth. The Issue's single `status:*` label expresses its current workflow stage; Project is a projection, not a competing state machine.
+- Use native Issue Type (Task/Bug/Feature) when available; retain legacy classification labels temporarily where consumers depend on them. PR classification is separate from Issue workflow. Native PR state, review decision, required checks and latest commit determine merge readiness.
+- Replace `stage:*` and standalone workflow-state aliases. The former firstsun-bot repository is archived; its design is historical, not an active dependency.
+- Firstsun PM plans and independently accepts work, read-only; Engineering Executor coordinates authorized writes and coding/review workers; Dot coordinates/reminds without write authority. The owner approves spec, implementation merge and production changes unless an explicit narrow delegation exists.
+- Route authenticated GitHub events via a vendor-neutral adapter (Windmill is a candidate). No separate persistent task/status database or mandatory custom MCP; notification transport is not authorization.
+
+## Scope and ownership
+
+This repository owns the policy, shared templates and label vocabulary. A later approved implementation must inventory existing label ownership (including Terraform and consumer workflows), reconcile GitHub metadata and configure event routing in the owning repositories. No consumer runtime changes, agent sessions, label deletes or rollout in this PR.
+
+## Compatibility and gates
+
+1. Approve this specification PR (Refs #117, not Closes).
+2. Read-only audit of all enabled repos, existing labels/usage, Issue Type support, Projects, templates, workflow filters and external automations; identify exact owners and rollback.
+3. Obtain separate rollout authorization, create canonical definitions additively, test a bounded pilot in shadow mode, then migrate only unambiguous items.
+4. Enable dispatch after actor authorization, replay/deduplication, stale-SHA, no-early-close and safety tests pass. Do not delete legacy labels until all consumers are migrated and rollback verified.
+5. Record acceptance evidence in #117 and close only after the entire approved scope is delivered.
+
+Archived repositories are excluded. No claim that this proposed contract is already implemented.
