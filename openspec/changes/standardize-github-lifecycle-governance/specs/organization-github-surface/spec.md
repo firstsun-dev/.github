@@ -59,7 +59,7 @@ Managed open issues SHALL use exactly one of status:backlog, status:planning, st
 
 ### Requirement: Native PR evidence determines readiness and completion
 
-Governed PRs SHALL classify as spec or implementation, with optional independent labels. Draft/ready, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. Specification PRs SHALL reference, not close, broader delivery Issues. A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
+Governed PRs SHALL classify as spec or implementation, with optional independent labels. Draft/ready, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. Specification PRs SHALL reference, not close, broader delivery Issues. Before merger of any non-closing PR, the workflow SHALL verify the native closing relationship is absent (linked Development branches may automatically create one even with Refs). A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
 
 #### Scenario: A head SHA changes after review
 - **WHEN** an implementation PR receives a new head commit
