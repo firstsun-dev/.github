@@ -69,7 +69,7 @@ OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementa
 - **AND** formal Development relation, applicable checks/review and an authorized owner or eligible delegated low-risk PM merge decision SHALL still be required; PM SHALL reconcile the scoped Issue manually
 - **AND** Orchestrator SHALL NOT dispatch spec/implementation agents or automatically merge the PR
 - **AND** PM MAY manually move the scoped delivery Issue from planning or ready to review after verifying recorded exception, independently authorized scope, approved merged spec or authorized no-spec waiver, no blocker, non-draft PR, formal Development relation and current SHA; the exception satisfies classification evidence, with no implementation label or coding session required
-- **AND** applicable independent review, CI, acceptance, risk, exact-SHA approval and deliberate merge gates SHALL remain mandatory; changes or failures SHALL be handled manually by PM, without automatic coding dispatch
+- **AND** applicable independent review, CI, acceptance, risk, exact-SHA approval and deliberate merge gates SHALL remain mandatory; changes or failures SHALL be handled manually by PM, without automatic coding dispatch; on unmerged closure revoke approval and return to planning or record blocked pending disposition; authorized exception merge SHALL follow scoped native closure
 
 #### Scenario: A PR lacks a formal Development relation
 - **WHEN** a governed PR has only a body reference, branch naming convention, or timeline cross-reference, or lacks a verified native Issue relationship
