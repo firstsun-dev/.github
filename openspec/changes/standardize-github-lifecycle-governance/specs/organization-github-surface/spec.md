@@ -67,7 +67,7 @@ OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementa
 - **WHEN** authorized triage records the classification exception and reason in GitHub
 - **THEN** spec and implementation labels MAY both be absent
 - **AND** formal Development relation, applicable checks/review and an authorized owner or eligible delegated low-risk PM merge decision SHALL still be required; PM SHALL reconcile the scoped Issue manually
-- **AND** the router SHALL NOT dispatch spec/implementation agents or automatically merge the PR
+- **AND** Orchestrator SHALL NOT dispatch spec/implementation agents or automatically merge the PR
 
 #### Scenario: A PR lacks a formal Development relation
 - **WHEN** a governed PR has only a body reference, branch naming convention, or timeline cross-reference, or lacks a verified native Issue relationship
@@ -113,7 +113,7 @@ Project Status SHALL project the Issue's canonical status and native state, usin
 
 ### Requirement: AI handoffs enforce role and approval boundaries
 
-A GitHub event SHALL trigger only a verified eligible action. PM SHALL own planning, Issue and docs-only spec PR writes, risk assessment and acceptance evidence/status; PM SHALL NOT write implementation code or authorize or execute production changes. Engineering Executor and coding workers SHALL implement approved scope and write execution evidence but SHALL NOT merge or write canonical Issue status or blocked. Only Owner/PM or a narrowly authorized router SHALL write verified canonical transitions; router SHALL NOT originate approval. Independent reviewers SHALL NOT approve their own changes. Only the owner or PM SHALL execute merge; PM SHALL do so only for demonstrably low-risk work under explicit bounded owner delegation, independent review, passing applicable checks and current exact-SHA approval without self-approval. Medium/high/unknown risk SHALL be owner-only. Owner alone SHALL authorize production changes; notifications and labels SHALL NOT grant authority. No CI/review/label event SHALL itself execute merge.
+A GitHub event SHALL trigger only a verified eligible action. PM SHALL own planning, Issue and docs-only spec PR writes, risk assessment and acceptance evidence/status; PM SHALL NOT write implementation code or authorize or execute production changes. Engineering Executor and coding workers SHALL implement approved scope and write execution evidence but SHALL NOT merge or write canonical Issue status or blocked. Only Owner/PM or a narrowly authorized state reconciler SHALL write verified canonical transitions; the reconciler SHALL NOT originate approval. Orchestrator SHALL coordinate dispatch and sessions without canonical status/priority/blocked/Project writes, approval, code changes, merge or deployment. Independent reviewers SHALL NOT approve their own changes. Only the owner or PM SHALL execute merge; PM SHALL do so only for demonstrably low-risk work under explicit bounded owner delegation, independent review, passing applicable checks and current exact-SHA approval without self-approval. Medium/high/unknown risk SHALL be owner-only. Owner alone SHALL authorize production changes; notifications and labels SHALL NOT grant authority. No CI/review/label event SHALL itself execute merge.
 
 #### Scenario: Initial planning and coding dispatch precede PR creation
 - **WHEN** authorized planning begins
@@ -121,9 +121,15 @@ A GitHub event SHALL trigger only a verified eligible action. PM SHALL own plann
 - **AND** authorized delivery SHALL require a verified delivery work kind, scoped open Issue, independently approved implementation scope, approved merged spec or authorized no-spec waiver, no blocker and Development branch before code writes, not a pre-existing PR
 - **AND** once a PR exists, formal bidirectional relation, classification and current SHA SHALL be verified before PR-specific review/merge handoff
 
+#### Scenario: Canonical transitions use phase-specific evidence
+- **WHEN** Owner, PM or state reconciler writes a canonical transition
+- **THEN** delivery implementing SHALL require authorized active session and linked Development branch, not a pre-existing PR
+- **AND** implementation review SHALL require non-draft implementation PR, native Development relation and current-SHA evidence
+- **AND** verification review SHALL require authorized verification scope and linked delivery evidence, not a coding session or separate PR
+
 #### Scenario: A label requests execution without approval
 - **WHEN** status:ready, status:spec-approved or status:approved is added without verified scope/approval or by an unauthorized actor
-- **THEN** the router SHALL NOT dispatch or merge
+- **THEN** Orchestrator SHALL NOT dispatch or merge
 - **AND** it SHALL record a safe blocker or report the discrepancy
 
 #### Scenario: A PM considers a merge
@@ -142,13 +148,33 @@ A GitHub event SHALL trigger only a verified eligible action. PM SHALL own plann
 - **THEN** rollout SHALL use scoped credentials, a guarded owner/PM merge path, preflight checks and audit, without claiming native enforcement
 - **AND** if isolation cannot be achieved, automated mutation SHALL be disabled or owner-mediated
 
+### Requirement: Orchestrator is the single logical dispatch and session coordinator
+
+The Orchestrator SHALL receive authenticated eligible requests from the event ingress, PM/Owner and periodic reconciliation; re-read authoritative GitHub evidence, validate work kind, scope, role, status, blocker, action and relevant SHA/branch/gate, then choose a configured authorized role/engine with available capability and quota. The event ingress SHALL NOT independently dispatch. PM retains governance decisions and writes Issue/spec/acceptance evidence; Executor and coding workers implement and record evidence; independent reviewers record reviews; Dot only notifies. Orchestrator SHALL NOT grant scope, approve, merge, deploy, write implementation code, mutate canonical Issue/Project status or use privileged merge/production credentials. A separately scoped reconciler MAY write verified derived state, never originate authority. Automatically dispatched PM sessions SHALL NOT have a callable merge path; owner/eligible PM merge is a separate deliberate guarded action. Provider/session observations SHALL remain operational metadata and SHALL NOT replace GitHub as the canonical task store.
+
+#### Scenario: A handoff is eligible
+- **WHEN** a verified planning, specification, delivery, review or verification handoff is requested
+- **THEN** Orchestrator SHALL route it to the correct role with bounded scope and isolated role credentials after validating authorization, current evidence, engine eligibility, quota and absence of duplicate active execution
+- **AND** no provider, notification, quota availability or session result SHALL itself authorize a GitHub transition, merge or deployment
+
+#### Scenario: An engine is unavailable or a session fails
+- **WHEN** quota, transport or execution fails
+- **THEN** Orchestrator SHALL defer or safely fail over within the same approved scope/action and remaining correction budget only after confirmed safe failure/termination and revalidation
+- **AND** unknown delivery, noninterruptible execution or inadequate role isolation SHALL pause automatic retry and escalate to PM/Owner; request verified blocker reconciliation
+- **AND** a provider switch, new SHA or new session SHALL NOT reset correction budget
+
+#### Scenario: A blocked or duplicate active session is discovered
+- **WHEN** GitHub shows blocked or an equivalent action already has active execution
+- **THEN** Orchestrator SHALL suppress new dispatch, request safe checkpoint/pause for blocked execution where supported and record minimal operational evidence via an authorized writer; PM or state reconciler SHALL verify status changes
+- **AND** manual recovery SHALL use the same authorization, idempotency and active-session checks; no second autonomous dispatcher or extra canonical status database
+
 ### Requirement: Event routing is authenticated, idempotent and bounded
 
-The router SHALL authenticate events, allowlist eligible sources and actors, re-read current GitHub state, serialize actions per work item and deduplicate deliveries/equivalent actions. GitHub SHALL remain the authoritative task store; no separate status database SHALL be required. Notifications SHALL be sanitized. Only launched automated correction rounds SHALL count toward the maximum of three per approved work cycle across events and SHAs. Initial review, post-correction verification including final review after the third correction, duplicate events and read-only reconciliation SHALL NOT consume this budget. If third correction fails verification, automation SHALL set blocked and wait for Owner decision; a fourth correction SHALL require explicit approval of a new cycle. New SHA or approval/gate revision SHALL NOT reset budget. Events SHALL route by PR classification, current SHA and authorized phase: PM handles spec corrections, Executor handles scoped implementation corrections, approved exceptions are manually triaged by PM, and unknown/conflicting classifications SHALL NOT dispatch.
+The event ingress SHALL authenticate events and allowlist sources; Orchestrator SHALL validate actor/eligibility, re-read current GitHub state, serialize actions per work item and deduplicate deliveries/equivalent actions. GitHub SHALL remain the authoritative task store; no separate status database SHALL be required. Notifications SHALL be sanitized. Only launched automated correction rounds SHALL count toward the maximum of three per approved work cycle across events and SHAs. Initial review, post-correction verification including final review after the third correction, duplicate events and read-only reconciliation SHALL NOT consume this budget. If third correction fails verification, automation SHALL set blocked and wait for Owner decision; a fourth correction SHALL require explicit approval of a new cycle. New SHA or approval/gate revision SHALL NOT reset budget. Events SHALL route by PR classification, current SHA and authorized phase: PM handles spec corrections, Executor handles scoped implementation corrections, approved exceptions are manually triaged by PM, and unknown/conflicting classifications SHALL NOT dispatch.
 
 #### Scenario: Multiple label events or duplicate deliveries arrive
 - **WHEN** multiple labels are changed or deliveries replay/out of order
-- **THEN** the router SHALL reconcile the final verified state and execute at most one equivalent eligible handoff per work item + scope revision + head SHA (where applicable) + action kind + applicable gate/approval revision
+- **THEN** Orchestrator SHALL reconcile the final verified state and execute at most one equivalent eligible handoff per work item + scope revision + head SHA (where applicable) + action kind + applicable gate/approval revision
 - **AND** verified material gate changes or approval dismissal MAY create a new gate/approval revision permitting required same-SHA re-review; duplicate deliveries SHALL NOT create a new revision or reset correction budget; transient or untrusted events SHALL NOT authorize dispatch
 
 #### Scenario: Review or transport fails repeatedly
