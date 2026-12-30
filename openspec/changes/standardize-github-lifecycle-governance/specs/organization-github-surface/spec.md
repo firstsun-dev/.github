@@ -68,6 +68,8 @@ OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementa
 - **THEN** spec and implementation labels MAY both be absent
 - **AND** formal Development relation, applicable checks/review and an authorized owner or eligible delegated low-risk PM merge decision SHALL still be required; PM SHALL reconcile the scoped Issue manually
 - **AND** Orchestrator SHALL NOT dispatch spec/implementation agents or automatically merge the PR
+- **AND** PM MAY manually move the scoped delivery Issue from planning or ready to review after verifying recorded exception, independently authorized scope, approved merged spec or authorized no-spec waiver, no blocker, non-draft PR, formal Development relation and current SHA; the exception satisfies classification evidence, with no implementation label or coding session required
+- **AND** applicable independent review, CI, acceptance, risk, exact-SHA approval and deliberate merge gates SHALL remain mandatory; changes or failures SHALL be handled manually by PM, without automatic coding dispatch
 
 #### Scenario: A PR lacks a formal Development relation
 - **WHEN** a governed PR has only a body reference, branch naming convention, or timeline cross-reference, or lacks a verified native Issue relationship
@@ -124,7 +126,7 @@ A GitHub event SHALL trigger only a verified eligible action. PM SHALL own plann
 #### Scenario: Canonical transitions use phase-specific evidence
 - **WHEN** Owner, PM or state reconciler writes a canonical transition
 - **THEN** delivery implementing SHALL require authorized active session and linked Development branch, not a pre-existing PR
-- **AND** implementation review SHALL require non-draft implementation PR, native Development relation and current-SHA evidence
+- **AND** ordinary implementation review SHALL require non-draft implementation PR, native Development relation and current-SHA evidence; explicitly authorized classification exceptions SHALL use the manual PM-only path defined above
 - **AND** verification review SHALL require authorized verification scope and linked delivery evidence, not a coding session or separate PR
 
 #### Scenario: A label requests execution without approval
@@ -159,7 +161,7 @@ The Orchestrator SHALL receive authenticated eligible requests from the event in
 
 #### Scenario: An engine is unavailable or a session fails
 - **WHEN** quota, transport or execution fails
-- **THEN** Orchestrator SHALL defer or safely fail over within the same approved scope/action and remaining correction budget only after confirmed safe failure/termination and revalidation
+- **THEN** Orchestrator SHALL defer or safely fail over within the same approved scope/action and remaining correction budget only after confirmed no session launched or confirmed safe failure/termination and revalidation of scope, provider eligibility, identity and credential isolation
 - **AND** unknown delivery, noninterruptible execution or inadequate role isolation SHALL pause automatic retry and escalate to PM/Owner; request verified blocker reconciliation
 - **AND** a provider switch, new SHA or new session SHALL NOT reset correction budget
 
@@ -178,8 +180,8 @@ The event ingress SHALL authenticate events and allowlist sources; Orchestrator 
 - **AND** verified material gate changes or approval dismissal MAY create a new gate/approval revision permitting required same-SHA re-review; duplicate deliveries SHALL NOT create a new revision or reset correction budget; transient or untrusted events SHALL NOT authorize dispatch
 
 #### Scenario: Review or transport fails repeatedly
-- **WHEN** the third correction fails verification, an event outcome is uncertain or transport/auth is unavailable
-- **THEN** automation SHALL pause, report/record blocker and request owner decision
+- **WHEN** the third correction fails verification, an execution outcome remains uncertain, or no authorized safe transport/provider fallback remains after eligibility and isolation checks
+- **THEN** automation SHALL pause, report/request verified blocker reconciliation and request Owner decision; a single provider failure with confirmed no launch or safe termination and a verified eligible fallback SHALL NOT alone force global stop
 - **AND** read-only reconciliation SHALL detect missed events without duplicate actions
 
 #### Scenario: CI or review events arrive for different PR types
