@@ -26,13 +26,13 @@ The repository SHALL provide structured issue forms for bugs, enhancements, feat
 
 ### Requirement: Pull requests use one organization engineering checklist
 
-The shared PR template SHALL prompt for concise description, change type, engineering-standard checks, acceptance evidence and related issues. Governed PRs SHALL distinguish spec-only from implementation changes and use native draft/review/check state. Closing references SHALL only be used where merge constitutes complete acceptance.
+The shared PR template SHALL prompt for concise description, change type, engineering-standard checks, acceptance evidence and related issues. Governed PRs SHALL distinguish spec-only from implementation changes and use native draft/review/check state. Every governed PR SHALL have a verified formal GitHub Development relation to an appropriately scoped Issue. Text references alone SHALL NOT satisfy that requirement.
 
 #### Scenario: A pull request is opened using the shared template
 - **WHEN** the template is applied
 - **THEN** the author can classify feature, bug fix, performance, documentation, refactor, CI/CD or agent-skill work
 - **AND** it asks about Conventional Commits, documentation, local tests and applicable agent-skill validation
-- **AND** it distinguishes Refs from Closes and requires applicable evidence
+- **AND** it requires the formal Development relation, appropriate Issue scope and applicable evidence; Refs/Closes text is supplemental
 
 ## ADDED Requirements
 
@@ -59,7 +59,18 @@ Managed open issues SHALL use exactly one of status:backlog, status:planning, st
 
 ### Requirement: Native PR evidence determines readiness and completion
 
-Governed PRs SHALL classify as spec or implementation, with optional independent labels. Draft/ready, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. Specification PRs SHALL reference, not close, broader delivery Issues. Before merger of any non-closing PR, the workflow SHALL verify the native closing relationship is absent (linked Development branches may automatically create one even with Refs). A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
+Governed PRs SHALL classify as spec or implementation, with optional independent labels. Draft/ready, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. Specification PRs SHALL formally link to a scoped specification Issue, and implementation PRs SHALL formally link to scoped delivery Issues. If merging can close the linked Issue before broader acceptance, the broader work SHALL be tracked separately; the native Development relation SHALL NOT be removed as a workaround. A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
+
+#### Scenario: A PR lacks a formal Development relation
+- **WHEN** a governed PR has only a body reference, branch naming convention, or timeline cross-reference, or lacks a verified native Issue relationship
+- **THEN** the workflow SHALL block readiness/dispatch/merge and require the native Development relation
+- **AND** it SHALL verify the association in both directions via GitHub UI or API after opening the PR
+
+#### Scenario: Scope requires separate specification and delivery PRs
+- **WHEN** an independently merged PR can automatically close its linked Issue before broader work is accepted
+- **THEN** each PR SHALL retain its formal Development relation to an appropriately scoped Issue
+- **AND** wider implementation, deployment or acceptance SHALL remain tracked in a separate open Issue
+- **AND** the workflow SHALL NOT detach a Development relation as an alternative to appropriate scope
 
 #### Scenario: A head SHA changes after review
 - **WHEN** an implementation PR receives a new head commit
@@ -68,7 +79,7 @@ Governed PRs SHALL classify as spec or implementation, with optional independent
 
 #### Scenario: Merge is not final acceptance
 - **WHEN** an implementation PR merges and operational validation remains
-- **THEN** the issue remains open for acceptance
+- **THEN** the separate broader or verification Issue remains open for acceptance
 - **AND** the final decision requires evidence and authorized closure
 
 ### Requirement: Project is a derived view

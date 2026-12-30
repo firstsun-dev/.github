@@ -3,7 +3,7 @@
 ## Phase 0 — specification PR only
 - [x] Draft canonical Issue/PR labels, state machine, Project projection, role boundaries and event matrix.
 - [x] Record existing Project #6 values and current shared form labels; identify migration risks.
-- [ ] Owner reviews/approves the spec PR. Keep #117 open.
+- [ ] Owner reviews/approves the spec PR. Verify formal Development relation #117 ↔ #118; #117 is the specification-approval Issue. Track rollout in separate Issue(s) after approval.
 
 ## Phase 1 — read-only inventory (after spec approval)
 - [ ] Inventory all non-archived repos and their label definitions, usage on Issues/PRs, Issue Type support, Project membership/status/priority and Development references.
@@ -14,11 +14,11 @@
 - [ ] Add canonical definitions in owning configuration, not ad hoc drift. Verify Type assignment, label permissions and PR template changes on pilot.
 - [ ] Implement/verify one-way Project projection and guarded event adapter in owning repos; no independent task database.
 - [ ] Run shadow-mode event routing and dry-run label migration; test multi-label deliveries, duplicate/reordered deliveries, unauthorized actors, fork/untrusted content, stale SHA, missing checks, review changes and no auto-close from spec.
-- [ ] Verify actual GitHub Development references, approved merge exact-SHA guard, three-round bound, failure recovery and notification privacy; verify agent transport before enabling it.
+- [ ] Verify native bidirectional Development relations for every spec and implementation PR (including rejected text-only and missing-link cases); validate scoped Issue closure plus separate wider acceptance tracking; verify approved merge exact-SHA guard, three-round bound, failure recovery and notification privacy; verify agent transport before enabling it.
 - [ ] Obtain owner pilot verdict and rollout approval; record evidence in #117.
 
 ## Phase 3 — rollout and retirement
 - [ ] Migrate non-archived repositories in approved batches, preserve legacy compatibility until dependents migrated. Flag ambiguous items rather than dispatching them.
 - [ ] Retire legacy labels only after consumer coverage, historical usage review and rollback validation; align agent prompts and docs with this single contract.
 - [ ] Verify Project projection, Issue Type and PR classification, CI integrations, replay protection, owner authorization and no unexpected deployment.
-- [ ] Run lifecycle audit and record observed results and gaps; archive implemented OpenSpec and close #117 only after approved scope accepted.
+- [ ] Run lifecycle audit and record observed results and gaps; archive implemented OpenSpec and close the dedicated rollout/implementation Issue(s) only after approved scope accepted.

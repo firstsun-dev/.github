@@ -2,7 +2,7 @@
 
 ## Authority and invariants
 
-An issue is the work item; one or many linked PRs supply evidence. On every managed open Issue exactly one status label is desired. During migration an unlabeled or conflicting issue is unclassified: report, do not dispatch. Native Issue closed state/reason is terminal; closed issues need no status label. A reopened issue starts in backlog unless an authorized reconciliation proves a later stage. A Project entry is optional and never an authorization source. No status labels on PRs.
+An issue is the work item; every governed PR SHALL have a formal native GitHub Development relation to its scoped Issue. Text references are supplemental, not an alternative. A broader work item may track several independently mergeable child Issues. On every managed open Issue exactly one status label is desired. During migration an unlabeled or conflicting issue is unclassified: report, do not dispatch. Native Issue closed state/reason is terminal; closed issues need no status label. A reopened issue starts in backlog unless an authorized reconciliation proves a later stage. A Project entry is optional and never an authorization source. No status labels on PRs.
 
 ### Canonical label dictionary
 
@@ -37,9 +37,9 @@ Use one priority if assigned; absence means untriaged, not P3. `security` is can
 | --- | --- | --- | --- |
 | Creation / reopen | backlog | Authorized triage, current native state open | PM notified as needed (no job by default) |
 | backlog | planning | Owner selects scope | Firstsun PM prepares proposal / acceptance criteria read-only |
-| planning | spec-review | Linked spec PR opened ready for review; complete scope and criteria | PM reviews; owner decides |
+| planning | spec-review | Spec PR formally Development-linked to its scoped specification Issue and ready for review; complete scope and criteria | PM reviews; owner decides |
 | spec-review | planning | Owner requests design changes or closes unmerged spec | Executor updates spec on owner direction; PM advises |
-| spec-review | ready | Owner-approved spec PR merged into default branch | Engineering Executor eligible for dispatch |
+| spec-review | ready | Owner-approved spec PR merged into default branch; verify formal relation on the specification Issue, then transition the separate implementation Issue | Engineering Executor eligible for dispatch |
 | planning | ready | Explicit documented owner no-spec waiver for bounded work | Engineering Executor eligible for dispatch |
 | ready | implementing | Authorized dispatch succeeds; scope, quota, linked branch and active work verified | Coding worker implements |
 | implementing | review | Linked implementation PR ready (not draft); review/check evidence tied to head SHA | Independent reviewer; PM accepts result |
@@ -47,13 +47,21 @@ Use one priority if assigned; absence means untriaged, not P3. `security` is can
 | review | approved | Latest implementation head reviewed, required checks passed, acceptance criteria met (or explicit documented exception), owner grants merge authorization for exact SHA | Executor may merge only within approval |
 | approved | review / implementing | New commits, stale approval, failed/revoked gate | Invalidate approval, re-review / correct |
 | approved | closed (completed) | Approved implementation merged and all applicable acceptance fulfilled | Owner-authorized close; notify |
-| approved | review | Implementation merged but deployment/acceptance remains | Track evidence; no automatic closure |
+| approved | review | Implementation merged but broader deployment/acceptance remains | Continue review in the separate broader/verification Issue; merge closes only the scoped delivery Issue |
 | review | closed (completed) | All required post-merge acceptance/deployment evidence recorded and owner-authorized closure | Notify |
 | Any open | blocked | Unsafe action, missing authority, conflicting evidence, quota/attempt limit, dependency or unavailable integration | Record reason, previous stage and required decision in Issue |
 | blocked | prior valid stage | Authorized resolution; re-check evidence and approval | Resume only after revalidation |
 | Any open | closed (duplicate / not planned) | Owner decision; preserve remaining scope on retained issue if duplicate | No dispatch |
 
-An approved label is a derived handoff, not an approval token. Spec PR merge authorizes only the agreed implementation scope, not production changes. Ordinary owner-authorized task implementation still requires final merge approval; narrow exception (e.g. low-risk presentation changes) must be explicit, auditable and bounded, never inferred from label. PR merged or CI green alone does not prove deployment or user acceptance. Spec PR uses Refs, not Closes, for a broader implementation issue. Implementation PR may use Closes only when merging is the last agreed acceptance criterion (otherwise Refs; close explicitly later). For implementation whose merge completes acceptance, link native Development branch via gh issue develop and verify its relationship. GitHub can convert a linked branch to an automatically closing PR association even when the body uses Refs. For spec-only PRs and implementation with remaining acceptance, use an explicit non-closing reference (and preserve the cross-reference timeline); inspect closingIssuesReferences and remove any automatic closing association before merge. Cross-repo work uses explicit qualified links and scope.
+An approved label is a derived handoff, not an approval token. Spec PR merge authorizes only the agreed implementation scope, not production changes. Ordinary owner-authorized task implementation still requires final merge approval; narrow exception (e.g. low-risk presentation changes) must be explicit, auditable and bounded, never inferred from label. PR merged or CI green alone does not prove deployment or user acceptance.
+
+### Mandatory native Development relation
+
+Every specification, implementation, documentation or other governed PR MUST be formally linked to an Issue through GitHub Development relation. Create the Issue before the branch; prefer gh issue develop for the branch. After opening the PR, verify the native bidirectional association on Issue and PR (GitHub Development UI or GraphQL closedByPullRequestsReferences / closingIssuesReferences). A body Refs/Closes mention, issue number in a branch name, or timeline cross-reference alone does not satisfy this gate. If permissions or tooling cannot establish the formal relation, block handoff and report the problem. Never silently detach the relation to avoid automatic closure.
+
+GitHub can close an Issue when a linked PR merges to the default branch, even when the text says Refs. Design Issue scope around that native behavior: spec PRs link a scoped specification Issue; implementation PRs link their own delivery Issue; any wider epic, remaining rollout or post-merge verification has a separate open Issue (native parent/sub-issue where available, plus explicit cross-references). For multiple independently mergeable PRs, split into scoped delivery Issues when necessary so an early merge cannot close unfinished work. Keep the formal Development relation on each PR. If a scope mismatch is found, block merge until the owner confirms the scope and linked Issue structure; never unlink and fall back to text only. Use qualified references for cross-repo context, but still require a supported formal relation to at least one scoped Issue.
+
+
 
 ### Project projection
 
@@ -93,14 +101,14 @@ A transport (organization webhook to a Windmill router, or an equivalent GitHub 
 | issues.opened / reopened / assigned | Triage; notify PM, do not dispatch by default |
 | issues.labeled: status:planning | PM planning request if authorized |
 | pull_request.opened / ready_for_review (spec) | PM spec review, notify owner pending approval |
-| pull_request.closed (merged, spec; verified owner scope/merge) | Evaluate status:ready → executor; do not close larger issue |
+| pull_request.closed (merged, spec; verified owner scope/merge and native Development link) | Scoped specification Issue can close; validate separate implementation Issue and evaluate status:ready → Executor; do not close broader work |
 | issues.labeled: status:ready | Executor eligibility check; one dispatch per approved scope revision |
 | pull_request.opened / ready_for_review / synchronize (implementation) | Re-read head SHA, when non-draft and ready request independent review; synchronize invalidates stale approvals |
 | pull_request_review.submitted (changes_requested) | Executor fix request; increment review round once per distinct reviewed SHA/decision |
 | check_run.completed / check_suite.completed / workflow_run.completed | Re-read required checks for current SHA; actionable failure → Executor; successful gate + review → PM acceptance / owner approval request |
 | pull_request_review.submitted (approved) | Re-read latest review, CI, conflicts and owner authorization; never merge on event alone |
 | Authorized owner approval, all gates satisfied | status:approved; Executor may execute approved exact-SHA merge |
-| pull_request.closed (merged, implementation) | Verify delivery criteria; close only if previously authorized and all applicable criteria met; otherwise review/blocked |
+| pull_request.closed (merged, implementation) | Verify scoped delivery criteria and native closure; keep separate broader/verification Issue open in review/blocked until accepted |
 | deployment_status (success/failure) | Verify correct environment and SHA; PM acceptance/owner close decision or blocked; notify coordinator |
 | issues.unlabeled / edited / closed; Project item update | Reconcile only; no dispatch from transient/untrusted labels or Project edits |
 
@@ -112,7 +120,7 @@ Email/Slack/Dot notification may include only event kind, repo, issue/PR number,
 
 ## Legacy migration
 
-Inventory definitions and current use (open and closed issues/PRs), existing issue types and Project fields, shared forms/template, CI filters, runner labels (distinct namespace; do not touch), Terraform-managed GitHub resources, bots, webhooks and agent prompts. Current shared forms use bug/enhancement; change them only after native Type availability and compatibility verified; PR template presently permits closing links, revise to distinguish Refs/Closes. Existing labels may be owned by infra-config or consumer tooling; coordinate with owner rather than creating drift.
+Inventory definitions and current use (open and closed issues/PRs), existing issue types and Project fields, shared forms/template, CI filters, runner labels (distinct namespace; do not touch), Terraform-managed GitHub resources, bots, webhooks and agent prompts. Current shared forms use bug/enhancement; change them only after native Type availability and compatibility verified; PR template presently permits closing links; revise to require a verified formal Development relation and appropriately scoped Issue, with Refs/Closes only as supplementary text. Existing labels may be owned by infra-config or consumer tooling; coordinate with owner rather than creating drift.
 
 | Legacy | Proposed action after audit |
 | --- | --- |
