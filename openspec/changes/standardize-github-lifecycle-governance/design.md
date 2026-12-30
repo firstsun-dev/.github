@@ -10,7 +10,8 @@ An issue is the work item; every governed PR SHALL have a formal native GitHub D
 | --- | --- | --- | --- |
 | status:backlog | Issue | 6e7781 | Not selected for work |
 | status:planning | Issue | 1d76db | Requirement / design being prepared |
-| status:spec-review | Issue | 8250df | Spec ready for owner review |
+| status:spec-review | Issue | 8250df | Spec ready for independent review and approval |
+| status:spec-approved | Issue | 0e8a16 | Independently reviewed spec approved for its exact SHA; awaiting authorized merge |
 | status:ready | Issue | 0e8a16 | Approved scope ready for dispatch |
 | status:implementing | Issue | 1d76db | Authorized implementation / fixes |
 | status:review | Issue | fbca04 | Review, CI or acceptance pending |
@@ -29,35 +30,39 @@ An issue is the work item; every governed PR SHALL have a formal native GitHub D
 | area:ci / area:infra / area:ui / area:seo | Issue/PR | c5def5 | Optional technical scope; multiple allowed |
 | good first issue / help wanted | Issue | 7057ff / 008672 | Optional community contribution markers |
 
-Use exactly zero or one of priority:P0–P3; absence means untriaged, not P3. Issue priority labels are the sole canonical priority source; Project Priority is a read-only projection written only from verified Issue labels. `security` is canonical (migrate `area:security` if applicable); technical labels are orthogonal and optional. OpenSpec/normative specification PRs MUST use spec; ordinary implementation/delivery PRs MUST use implementation. They are mutually exclusive. Bot, routine maintenance and non-normative documentation PRs may omit both after explicit authorized triage records the exception and reason in GitHub. Documentation/dependencies/security/breaking-change may coexist. An exception is classification-only: it never waives the Development relation, applicable review/checks or explicit owner merge authorization, and does not dispatch the spec/implementation agent flow or receive automatic merge. Unclassified or conflicting non-exempt PRs are flagged and blocked from governed handoffs until triaged. PRs have no Issue Type; `bug`/`enhancement` may remain for existing PR classification or compatibility, but are not workflow triggers. New Issue Type assignments map bug -> Bug, enhancement/feature -> Feature, task/quick task -> Task; enhancement is a refinement of existing capability, not a separate type. Never infer from title alone where ambiguous.
+Use exactly zero or one of priority:P0–P3; absence means untriaged, not P3. Issue priority labels are the sole canonical priority source; Project Priority is a read-only projection written only from verified Issue labels. `security` is canonical (migrate `area:security` if applicable); technical labels are orthogonal and optional. OpenSpec/normative specification PRs MUST use spec; ordinary implementation/delivery PRs MUST use implementation. They are mutually exclusive. Bot, routine maintenance and non-normative documentation PRs may omit both after explicit authorized triage records the exception and reason in GitHub. Documentation/dependencies/security/breaking-change may coexist. An exception is classification-only: it never waives the Development relation, applicable review/checks or authorized owner or low-risk PM merge decision, and does not dispatch the spec/implementation agent flow or receive automatic merge. Unclassified or conflicting non-exempt PRs are flagged and blocked from governed handoffs until triaged. PRs have no Issue Type; `bug`/`enhancement` may remain for existing PR classification or compatibility, but are not workflow triggers. New Issue Type assignments map bug -> Bug, enhancement/feature -> Feature, task/quick task -> Task; enhancement is a refinement of existing capability, not a separate type. Never infer from title alone where ambiguous.
 
 ### Lifecycle transition table
 
+The status vocabulary is shared, but specification, implementation and verification Issues are distinct scoped work items where a PR merge will close its linked Issue. Only an open Issue transitions. Every state change requires an authorized actor and verified evidence; Project is derived. PM determines whether OpenSpec is required during planning; no-spec work requires a documented owner-approved waiver or an explicitly delegated bounded low-risk waiver. A spec merge is a cross-Issue handoff, never a transition of the closed spec Issue.
+
 | From | To | Evidence / initiator | Handoff |
 | --- | --- | --- | --- |
-| Creation / reopen | backlog | Authorized triage, current native state open | PM notified as needed (no job by default) |
-| backlog | planning | Owner selects scope | Firstsun PM prepares proposal / acceptance criteria read-only |
-| planning | spec-review | Spec PR formally Development-linked to its scoped specification Issue and ready for review; complete scope and criteria | PM reviews; owner decides |
-| spec-review | planning | Owner requests design changes or closes unmerged spec | Executor updates spec on owner direction; PM advises |
-| spec-review | ready | Owner-approved spec PR merged into default branch; verify formal relation on the specification Issue, then transition the separate implementation Issue | Engineering Executor eligible for dispatch |
-| planning | ready | Explicit documented owner no-spec waiver for bounded work | Engineering Executor eligible for dispatch |
-| ready | implementing | Authorized dispatch succeeds; scope, quota, linked branch and active work verified | Coding worker implements |
-| implementing | review | Linked implementation PR ready (not draft); review/check evidence tied to head SHA | Independent reviewer; PM accepts result |
-| review | implementing | Changes requested, actionable CI failure or failed acceptance | Executor corrects; bounded rounds |
-| review | approved | Latest implementation head reviewed, required checks passed, acceptance criteria met (or explicit documented exception), owner grants merge authorization for exact SHA | Executor may merge only within approval |
-| approved | review / implementing | New commits, stale approval, failed/revoked gate | Invalidate approval, re-review / correct |
-| approved | closed (completed) | Approved implementation merged and all applicable acceptance fulfilled | Owner-authorized close; notify |
-| approved | review | Implementation merged but broader deployment/acceptance remains | Continue review in the separate broader/verification Issue; merge closes only the scoped delivery Issue |
-| review | closed (completed) | All required post-merge acceptance/deployment evidence recorded and owner-authorized closure | Notify |
-| Any open stage | Same stage + blocked | Unsafe action, missing authority, conflicting evidence, quota/attempt limit, dependency or unavailable integration | Preserve status; record reason, resolution criteria and required decision in Issue; suppress automated work |
-| Any stage + blocked | Same or independently verified valid stage, remove blocked | Authorized resolution; fresh evidence and approval revalidated | No dispatch/merge on removal alone; re-evaluate ordinary gates |
-| Any open | closed (duplicate / not planned) | Owner decision; preserve remaining scope on retained issue if duplicate | No dispatch |
+| Creation / reopen | backlog | Authorized triage; native state open; invalidate old approvals on reopen | PM notified as needed |
+| backlog | planning | Owner selects scope or delegates bounded triage | PM plans, writes Issue and determines spec requirement |
+| planning (spec Issue) | spec-review | PM opens docs-only spec PR from linked Development branch; formal PR relation, ready for review and criteria complete | Independent reviewer; PM coordinates |
+| spec-review | planning | Changes requested / abandoned unmerged spec | PM revises docs; no coding dispatch |
+| spec-review | spec-approved | Independent review and applicable checks pass; owner approves exact SHA, or eligible PM records a delegated low-risk merge decision backed by separate authorized independent approval of that SHA | Owner or eligible PM may merge the approved SHA |
+| spec-approved | spec-review / planning | New SHA, changed scope/base, stale/revoked approval, draft or failed gate | Invalidate approval; re-review or revise |
+| spec-approved (spec Issue) | closed (completed) | Authorized spec PR merged to default branch; verify native closure | Reconcile separately linked delivery Issue; no automatic closure of broader work |
+| backlog / planning (delivery Issue) | ready | Verified dependency on approved merged spec and independently authorized implementation scope, or documented no-spec waiver; no blocker | Executor eligibility |
+| ready | implementing | Authorized dispatch and verified linked Development branch / active session | Coding worker implements; PR need not exist yet |
+| implementing | review | Implementation PR non-draft, native Development relation verified, review/check evidence tied to current SHA | Independent reviewer; PM records pre-merge acceptance |
+| review | implementing | Changes requested, actionable CI failure or failed pre-merge acceptance | Executor corrects within approved scope/budget |
+| review | approved | Independent review, required checks, pre-merge acceptance and risk decision satisfied; approved exact SHA by owner or eligible low-risk PM | Only owner or eligible PM may merge |
+| approved | review / implementing | New SHA, changed scope/base, stale/revoked approval, draft or failed gate | Re-review / correct |
+| approved (delivery Issue) | closed (completed) | Authorized implementation PR merged, scoped pre-merge criteria met; verify native closure | Keep outstanding rollout/verification work on separate Issue created before merge |
+| planning / ready (verification Issue) | review | Authorized operational verification is pending; linked delivery evidence available | PM evaluates post-merge evidence, no deployment authorization implied |
+| review (verification Issue) | closed (completed) | Required post-merge acceptance/deployment evidence recorded; PM or owner confirms scoped acceptance and authorized closure | Notify; incomplete criteria remain open |
+| Any open stage | Same stage + blocked | Unsafe action, missing authority, conflicting evidence, quota/attempt limit, dependency or unavailable integration | Preserve status; record reason, resolution criteria and required decision |
+| Any stage + blocked | Same or independently verified valid stage, remove blocked | Authorized resolution; fresh evidence and approval revalidated | No dispatch/merge on removal alone |
+| Any open | closed (duplicate / not planned) | Owner or explicitly delegated PM decision; preserve remaining scope if duplicate | No dispatch |
 
-The blocked label is orthogonal to the single status:* label. While blocked, suppress automated dispatch, correction, review handoff and merge execution; allow read-only investigation, notifications, and authorized resolution. Removing blocked requires independently verified resolution and fresh authorization; removal alone never restarts work. An approved label is a derived handoff, not an approval token. Spec PR merge authorizes only the agreed implementation scope, not production changes. Ordinary owner-authorized task implementation still requires final merge approval; narrow exception (e.g. low-risk presentation changes) must be explicit, auditable and bounded, never inferred from label. PR merged or CI green alone does not prove deployment or user acceptance.
+The blocked label is orthogonal. Suppress automatic dispatch, correction, review handoff and merge while blocked; allow read-only investigation, notifications and authorized resolution. For an active coding session, request a safe checkpoint/pause, prevent new mutations/merge/deploy, record uncertain or noninterruptible work and escalate instead of assuming cancellation; resume only after revalidation. Status labels are derived handoffs, not authority tokens. Spec approval/merge never alone authorizes implementation, production changes or final acceptance. Pre-merge acceptance covers deliverable scope; deployment/operational acceptance that can occur only after merge belongs to a separate open verification/rollout Issue. Do not require post-merge evidence before merge; require the outstanding scope and authorization plan before merge.
 
 ### Mandatory native Development relation
 
-Every specification, implementation, documentation or other governed PR MUST be formally linked to an Issue through GitHub Development relation. Create the Issue before the branch; prefer gh issue develop for the branch. After opening the PR, verify the native bidirectional association on Issue and PR (GitHub Development UI or GraphQL closedByPullRequestsReferences / closingIssuesReferences). A body Refs/Closes mention, issue number in a branch name, or timeline cross-reference alone does not satisfy this gate. If permissions or tooling cannot establish the formal relation, block handoff and report the problem. Never silently detach the relation to avoid automatic closure.
+Every specification, implementation, documentation or other governed PR MUST be formally linked to an Issue through GitHub Development relation. Create the Issue before the branch; prefer gh issue develop for the branch. After opening the PR, verify the native bidirectional association on Issue and PR (GitHub Development UI or GraphQL closedByPullRequestsReferences / closingIssuesReferences). A body Refs/Closes mention, issue number in a branch name, or timeline cross-reference alone does not satisfy this gate. An Issue may have multiple formally linked PRs only when scope and native closure timing are compatible; verify every Issue that the PR would close. If permissions or tooling cannot establish the formal relation, block PR review/merge handoff and report the problem. Creating the initial linked branch or PR to establish the relation is allowed within authorized scope; re-verify every linked Issue before merge, including any Issue that GitHub would close. Never silently detach the relation to avoid automatic closure.
 
 GitHub can close an Issue when a linked PR merges to the default branch, even when the text says Refs. Design Issue scope around that native behavior: spec PRs link a scoped specification Issue; implementation PRs link their own delivery Issue; any wider epic, remaining rollout or post-merge verification has a separate open Issue (native parent/sub-issue where available, plus explicit cross-references). For multiple independently mergeable PRs, split into scoped delivery Issues when necessary so an early merge cannot close unfinished work. Keep the formal Development relation on each PR. If a scope mismatch is found, block merge until the owner confirms the scope and linked Issue structure; never unlink and fall back to text only. Use qualified references for cross-repo context, but still require a supported formal relation to at least one scoped Issue.
 
@@ -71,11 +76,11 @@ Observed Project #6 Status values: Backlog / Ready / In progress / In review / D
 | --- | --- |
 | status:backlog | Backlog |
 | status:planning, status:implementing | In progress |
-| status:spec-review, status:review, status:approved | In review |
+| status:spec-review, status:spec-approved, status:review, status:approved | In review |
 | status:ready | Ready |
 | closed | Done (native state reason distinguishes completed/duplicate/not planned) |
 
-Labels are canonical for workflow, native Issue state wins for closed/reopened. A blocked Issue retains the Project Status derived from its status:* label; show blocked independently in views/filters, never change the Status column just because it is blocked. One-way sync only, Issue → Project; Project edits never write back to Issue labels or dispatch; reconcile mismatches and report permissions failures.
+Labels are canonical for workflow, native Issue state wins for closed/reopened. A blocked Issue retains the Project Status derived from its status:* label; show blocked independently in views/filters, never change the Status column just because it is blocked. One-way sync only, Issue → Project; inventory and disable or reconcile competing built-in Project workflows before enabling the projector; Project edits never write back to Issue labels or dispatch; reconcile mismatches and report permissions failures.
 
 Issue priority labels are the only write authority for priority. Authorized triage changes the Issue label; the projector reads the latest canonical label and writes the Project Priority field, never the reverse. Project #6 currently supports P0/P1/P2: map matching P0–P2, clear the field for unassigned priority and for P3 until a separately approved P3 field option exists (P3 remains canonical on the Issue). If projection is disabled or access is unavailable, report drift/gaps; multiple priority labels are ambiguous and require triage, not a guess. No Project membership is also valid; do not auto-add every repo before opt-in.
 
@@ -83,44 +88,55 @@ Issue priority labels are the only write authority for priority. Authorized tria
 
 | Role | Responsibility | GitHub/runtime boundary |
 | --- | --- | --- |
-| Owner | Decide priority, approve spec and exact-SHA merge, production actions, exceptional closure | Explicit authenticated approval recorded in GitHub; revocable |
-| Firstsun PM | Requirements, planning, OpenSpec review, evidence/acceptance, recommendations | Read-only GitHub and infrastructure; no create/edit, dispatch, merge, apply/deploy |
-| Engineering Executor | Open/update linked issue/branch/PR and implement approved work, coordinate coding workers, write evidence | Least-privilege scoped writing; may execute approved merge only after independent review, checks and owner gate; deployment only separately authorized |
-| Coding worker | Implement/test in isolated branch/session | No self-approval, no unrelated repos, no direct default-branch writes, no production mutation |
-| Independent reviewer | Review exact SHA, request changes, verify evidence | Read diff/checks, submit review with scoped identity if authorized; no implementation self-approval |
-| Dot / coordinator | Read status, notify, remind and recommend next handoff | No state writes, merge or privileged execution; no requirement to use one vendor |
-| Event router / GitHub Actions | Validate/routable events, sync label/Project via authorized identity, run existing CI | No autonomous authority elevation; existing CI/CD and separate production approval gates preserved |
+| Owner | Decide scope/priority, approve spec and exact-SHA merges, production actions, exceptional closure | May merge; authenticated decisions recorded in GitHub; revocable |
+| Firstsun PM | Plan, decide spec need, create/update Issues, write docs-only spec PRs, evaluate risk, review independently where not author, write acceptance evidence/status | Scoped GitHub writes for docs and governance; may merge only eligible low-risk PRs under explicit bounded owner delegation; no implementation code writes, production authorization or deployment |
+| Engineering Executor | Create/update linked implementation branch/PR, implement approved work, coordinate coding workers, write execution evidence and authorized limited status updates | Least-privilege implementation access; never merge or approve own work; no production mutation |
+| Coding worker | Implement/test in isolated branch/session | No self-approval, no unrelated repos, no direct default-branch writes, no merge/deploy |
+| Independent reviewer | Review exact SHA, request changes, verify evidence | Read diff/checks, submit scoped review; must not be author or implementing worker for that change; no merge |
+| Dot / coordinator | Read status, notify, remind, recommend next handoff | No state writes, merge or privileged execution |
+| Event router / GitHub Actions | Validate events, project Issue status/priority, route eligible requests and update authorized derived state, run existing CI | No autonomous merge, permission elevation or production authorization; no arbitrary implementation writes |
 
-Agents cannot use a prompt, issue body, email, label or untrusted PR content to grant themselves permissions. Owner approval may be a trusted native review/merge or explicit authenticated GitHub comment/decision referencing action, target and SHA; validate actor identity and current authorization, not display name. If authorization or identity is unavailable fail closed. Spec author and reviewer should be independent. On conflicting past proposals, the stricter owner approval and PM read-only roles are the proposed contract.
+Only owner and Firstsun PM may execute a merge. PM low-risk delegation is explicit, bounded and revocable; no direct default-branch push by agents. Neither PM nor owner may treat their own PR authorship as independent review: obtain independent review, current required checks and current authorized decision for exact head SHA (and revalidate target/base, scope, mergeability, approval revocation, blocker and Development relation immediately before merge). For a PM-authored docs PR, independent approval of the exact SHA must come from the owner or an independently authorized reviewer under the owner delegation; PM may record risk/merge eligibility and execute the low-risk merge, but that decision is not self-approval. A PM who did not author or implement a change may review independently; if PM also executes the merge, independent approval from a separate authorized reviewer is still required for delegated PM merges. If independence is unavailable, stop and request owner/independent review rather than pretending approval exists. No agent other than PM may execute merge even with owner authorization. No label, prompt, issue text or notification is a credential.
+
+| Risk | Examples | Merge actor |
+| --- | --- | --- |
+| Low | Docs-only spec, presentation text, non-normative documentation with no runtime, security or deployment side effects | Owner or PM with verified low-risk delegation and independent approval |
+| Medium | Functional/API changes, routine dependency upgrades, uncertain impact | Owner only |
+| High | Terraform, DB migration, secrets, permissions, auth/security, production or destructive changes | Owner only |
+| Unknown | Incomplete evidence or uncertain downstream effect | Owner only; block PM merge |
+
+Assess actual diff, affected systems, executable files and downstream CI/CD, not label/title alone. An approved decision records actor, scope, PR, head SHA, risk, CI/review evidence, target, deployment impact and expiry/revocation if applicable. PM records acceptance conclusions directly; Executor records tests and execution evidence; reviewers record independent review. PM may update Issue statuses under verified rules; Executor may update implementing/review and evidence only for assigned approved scope; it cannot assign approved/spec-approved or grant authority. Router may project verified decisions/derived state, not create approval. Owner alone authorizes production deployment, infrastructure apply, DB migration and secret/privilege changes; if merge necessarily triggers an authorized production change, obtain that specific authorization before merge and owner executes the merge. CI/CD must enforce its own deployment gate or the merge must be blocked pending an owner decision; a deployment status event is evidence, not permission.
+
+GitHub Free private repositories lack native branch protection/rulesets. Do not require paid features for rollout: use isolated least-privilege identities, a guarded owner/PM merge path, no shared owner token or merge capability exposed to workers, preflight checks and audit/default-branch reconciliation. Native protection is recommended where available. GitHub repository write access may technically permit merge/push even without an exposed merge tool; policy/tool restrictions are compensating controls, not guaranteed server-side prevention. If credentials or tools cannot provide adequate isolation, disable autonomous mutation or require an owner-mediated path, document residual risk and do not claim native enforcement.
 
 ## Trigger and event routing
 
-A transport (organization webhook to a Windmill router, or an equivalent GitHub app/Actions adapter) is replaceable. All actions derive from canonical GitHub reads; use verified API calls rather than message contents. Dispatch means request eligible work, not automatic permission to launch every job.
+Use authenticated organization webhook, Windmill or equivalent GitHub App/Actions adapter; GitHub remains authoritative. An event requests reconciliation, not unconditional action. Every route validates repository, actor, approved scope, current native Issue/PR state, status, blocker, and applicable evidence. First planning needs an open Issue and authorized scope, not a PR. Spec creation and first coding dispatch need the scoped Issue and authorization, and a linked Development branch before writing code/docs; no PR is required beforehand. After PR creation, verify formal bidirectional relation and classification before review/merge handoff. PR-specific gates apply only once there is a PR. Review/merge must use current SHA; never dispatch from drafts or closed Issues into code correction without checking current authorized phase.
 
-| GitHub event / verified condition | Destination / action |
-| --- | --- |
-| issues.opened / reopened / assigned | Triage; notify PM, do not dispatch by default |
-| issues.labeled: status:planning | PM planning request if authorized |
-| pull_request.opened / ready_for_review (spec) | PM spec review, notify owner pending approval |
-| pull_request.closed (merged, spec; verified owner scope/merge and native Development link) | Scoped specification Issue can close; validate separate implementation Issue and evaluate status:ready → Executor; do not close broader work |
-| issues.labeled: status:ready | Executor eligibility check; one dispatch per approved scope revision, only if not blocked |
-| issues.labeled / unlabeled: blocked | Re-read Issue; when blocked pause automated handoffs; when removed validate resolution and current gates, never dispatch/merge solely on removal |
-| issues.labeled / unlabeled: priority:P0–P3 | Reconcile validated Issue priority to Project only; no agent dispatch |
-| pull_request.opened / updated (approved classification exception) | Manual/authorized triage and normal review/checks; no spec/implementation dispatch or automatic merge |
-| pull_request.opened / ready_for_review / synchronize (implementation) | Re-read head SHA, when non-draft and ready request independent review; synchronize invalidates stale approvals |
-| pull_request_review.submitted (changes_requested) | Executor fix request; increment review round once per distinct reviewed SHA/decision |
-| check_run.completed / check_suite.completed / workflow_run.completed | Re-read required checks for current SHA; actionable failure → Executor; successful gate + review → PM acceptance / owner approval request |
-| pull_request_review.submitted (approved) | Re-read latest review, CI, conflicts and owner authorization; never merge on event alone |
-| Authorized owner approval, all gates satisfied | status:approved; Executor may execute approved exact-SHA merge |
-| pull_request.closed (merged, implementation) | Verify scoped delivery criteria and native closure; keep separate broader/verification Issue open in review/blocked until accepted |
-| deployment_status (success/failure) | Verify correct environment and SHA; PM acceptance/owner close decision or blocked; notify coordinator |
-| issues.unlabeled / edited / closed; Project item update | Reconcile only; no dispatch from transient/untrusted labels or Project edits |
+| Event / verified condition | Spec PR | Implementation PR | Exception / unclassified |
+| --- | --- | --- | --- |
+| issues.opened / reopened / assigned; issues.labeled status:planning | PM triage/planning; chooses spec or authorized no-spec path | No coding dispatch | No automatic work |
+| issues.labeled status:ready | Not a spec route | Executor eligibility with authorized delivery scope and linked branch | No automatic work |
+| pull_request.opened / ready_for_review (non-draft) | Independent spec review, PM coordinates | Independent review | PM triage / flag unknown |
+| pull_request.synchronize / edited / reopened / converted_to_draft / labeled / unlabeled | Invalidate affected approval, reconcile classification/target/draft; re-review when eligible | Same, re-review when eligible | PM reassesses; unknown blocked |
+| pull_request_review.submitted (changes_requested) | PM revises spec under approved scope | Executor corrects actionable findings | PM assesses manually |
+| pull_request_review.submitted (approved) / dismissed | Re-read independent review, checks and SHA; invalidate on dismissal | Same; PM checks pre-merge acceptance | PM reassesses |
+| check_run.completed / check_suite.completed / workflow_run.completed / status | PM evaluates actionable spec/check failure; passing checks await approval | Executor corrects actionable failure only when scoped; passing checks plus review request PM acceptance | PM manually assesses; unknown blocked |
+| Verified owner or delegated low-risk PM merge approval | status:spec-approved | status:approved | Manual owner/eligible PM decision only |
+| pull_request.closed (merged) | Verify authorized scoped spec closure; reconcile separate delivery Issue if implementation authorized | Verify scoped delivery closure; retain separate verification Issue | PM reconciles manually |
+| pull_request.closed (unmerged) | Reconcile to planning or blocked/owner decision | Reconcile open delivery Issue; no completion | PM triage |
+| deployment_status (success/failure) | No spec/coding dispatch | PM verifies environment, SHA and post-merge acceptance on separate Issue; request owner decision for failure | PM evaluates only |
+| issues.labeled / unlabeled: blocked | Pause / revalidate only; no dispatch from removal alone | Same | Same |
+| issues.labeled / unlabeled: priority:P0–P3 | Project projection only | Same | Same |
+| issues.unlabeled / edited / closed; Project item update | Reconcile only; Project edits cannot authorize | Same | Same |
 
-Multiple label changes may produce multiple deliveries: process only final re-read state after coalescing. Before every agent dispatch or merge execution, re-read the linked Issue status and blocked label, and the PR classification and Development relation; a blocked Issue or classification exception cannot gain automatic dispatch/merge authority. Ignore bot feedback loops; use authenticated source identity, allowlisted repos, event types, action and actors. Validate webhook HMAC and delivery ID, reject stale/replayed or untrusted requests, scope credentials per recipient. Use transport-level short-lived dedupe/retry metadata, not another task/status database; durable idempotency uses GitHub-visible issue/PR/head SHA, existing execution references and explicit action evidence. Serialize per issue/PR, re-read state immediately before dispatch/write, suppress duplicate active sessions, allow retries only after verified safe failure. If delivery is uncertain, stop automatic retries that could duplicate mutations, reconcile GitHub and ask owner if needed.
+Owner/PM merge is a separate deliberate action through the guarded path; CI/review/approval/label events alone never execute a merge. A merged spec event cannot bypass implementation authorization. A required check from an unrelated PR, stale SHA, unexpected source or non-actionable infra failure cannot launch a fix. Review dismissal, PR draft conversion, reclassification and changed target/base invalidate applicable approvals; verify exact event types on the chosen adapter (including pull_request_review.dismissed). For approved exception PRs, PM manually triages their scoped Issue and reconciles the ordinary lifecycle stages against actual evidence (including an authorized no-spec waiver where applicable); no spec/implementation agent dispatch or automatic merge; unclassified/conflicting PRs remain blocked pending authorized triage.
 
-Review once per distinct head SHA and gate; cap automatic correction at three rounds per approved work cycle (including repeated same finding; no endless restart). Missing CI or review is not pass. A stale SHA or changed scope resets relevant approval but never silently resets retry budget. Quota exhausted, unclear authorization, unknown agent delivery, or limit reached => blocked with reason and owner decision. Use existing periodic read-only lifecycle audit to detect missed events; recovery routes through same authorization/idempotency checks, not a second orchestrator.
+Coalesce multiple label/check/review deliveries and re-read final verified state; never trust transient payload labels. Use authenticated actor allowlists, webhook HMAC and delivery ID, replay/stale detection, per-work-item serialization and scoped credentials. Ignore automation feedback loops without dropping legitimate authorized events. Durable idempotency uses GitHub-visible issue/PR/scope revision/head SHA/action kind and execution references, not a second task database. Verify active sessions and suppress duplicate actions; uncertain dispatch outcomes pause retries and reconcile before resuming.
 
-Email/Slack/Dot notification may include only event kind, repo, issue/PR number, SHA, URL and sanitized summary. No secret values, tokens, private endpoints, raw prompts or untrusted commands. Do not assume email/API can wake an agent; verify each transport during pilot. GitHub remains authoritative if transport is offline.
+Review once per distinct head SHA and gate/approval revision; a verified dismissal or material gate change may require a fresh review even at the same SHA. Coalesce equivalent failures; cap automated correction at three rounds per approved work cycle across events and SHAs. New SHA or changed scope resets relevant approvals, not retry budget. Exhausted quota, uncertain transport, unresolved missing evidence or exhausted correction budget => blocked with reason and owner decision. Normal pending checks/review remain in the correct workflow stage; do not mark blocked solely because a check is running. Missing required checks or review is not pass. Periodic read-only audit detects missed events; recovery uses the same authorization/idempotency rules.
+
+Email/Slack/Dot notifications may include event kind, repo, Issue/PR number, SHA, URL and sanitized summary only. No secrets, tokens, private endpoints, raw prompts or untrusted commands. Verify agent transport before enabling it.
 
 ## Legacy migration
 
@@ -129,7 +145,7 @@ Inventory definitions and current use (open and closed issues/PRs), existing iss
 | Legacy | Proposed action after audit |
 | --- | --- |
 | stage:spec | status:spec-review if linked ready spec PR; otherwise planning |
-| stage:approved | status:ready only if owner-approved merged spec / waiver verified |
+| stage:approved | status:spec-approved only with verified current spec approval; status:ready only on separately authorized delivery Issue after merged spec / waiver |
 | stage:dev | status:implementing if actual active work verified |
 | stage:review | status:review; never infer approval |
 | stage:blocked / status:blocked / blocked | blocked with reason; preserve or derive a single verified lifecycle status; if unknown flag for triage and suppress dispatch |

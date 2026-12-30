@@ -3,18 +3,18 @@
 ## Phase 0 — specification PR only
 - [x] Draft canonical Issue/PR labels, state machine, Project projection, role boundaries and event matrix.
 - [x] Record existing Project #6 values and current shared form labels; identify migration risks.
-- [ ] Owner reviews/approves the spec PR. Verify formal Development relation #117 ↔ #118; #117 is the central governance specification-approval Issue. Track later implementation/rollout in linked work Issues, not another governance specification.
+- [ ] Owner reviews/approves this central spec PR (no merge in this editing task). Verify formal Development relation #117 ↔ #118; #117 is the central governance specification-approval Issue. Track later implementation/rollout in linked work Issues, not another governance specification.
 
 ## Phase 1 — read-only inventory (after spec approval)
 - [ ] Inventory all non-archived repos and their label definitions, usage on Issues/PRs, Issue Type support, Project membership/status/priority and Development references.
-- [ ] Audit label consumers in shared and local forms, PR templates, CI filters, Terraform/provider ownership, webhook rules, agents and external bots; separate runner labels.
+- [ ] Audit label consumers in shared and local forms, PR templates, CI filters, Terraform/provider ownership, webhook rules, agents, external bots, built-in Project workflows, branch protection availability and automatic deployment side effects; separate runner labels.
 - [ ] Record ambiguous migrations, proposed per-repo diffs, responsible repo owners, compatibility plan, rollback snapshot and pilot selection. Owner approves actual rollout separately.
 
 ## Phase 2 — additive pilot (separate implementation PRs)
 - [ ] Add canonical definitions in owning configuration, not ad hoc drift. Verify Type assignment, label permissions and PR template changes on pilot.
 - [ ] Implement/verify one-way Issue → Project Status/Priority projection (P0–P3 canonical Issue labels, P3/unassigned clearing, no reverse writes) and guarded event adapter in owning repos; no independent task database.
-- [ ] Run shadow-mode event routing and dry-run label migration; test multi-label deliveries, duplicate/reordered deliveries, unauthorized actors, fork/untrusted content, stale SHA, missing checks, review changes, blocked overlay and authorized recovery, priority conflicts/Project edits, and spec closure limited to its scoped Issue.
-- [ ] Verify native bidirectional Development relations for all governed PRs, including classification exceptions; test exception triage, no auto-dispatch/merge, and mutually exclusive spec/implementation; verify formal relations for every spec and implementation PR (including rejected text-only and missing-link cases); validate scoped Issue closure plus separate wider acceptance tracking; verify approved merge exact-SHA guard, three-round bound, failure recovery and notification privacy; verify agent transport before enabling it.
+- [ ] Run shadow-mode event routing and dry-run label migration; test multi-label deliveries, duplicate/reordered deliveries, unauthorized actors, fork/untrusted content, stale SHA, missing checks, review dismissal, draft conversion, classification changes, blocked active-session checkpoint/recovery, priority conflicts/Project edits, and spec closure limited to its scoped Issue.
+- [ ] Verify native bidirectional Development relations for all governed PRs, including classification exceptions; test exception triage, no auto-dispatch/merge, and mutually exclusive spec/implementation; verify formal relations for every spec and implementation PR (including rejected text-only and missing-link cases); validate scoped Issue closure plus separate wider acceptance tracking; verify initial dispatch without PR, PM docs/Issue/acceptance writes, spec-approved and separate delivery authorization, spec vs implementation CI/review routing, owner/low-risk PM-only merge with independent approval, owner-only production authorization and indirect deployment gate, Free private credential limitations, exact-SHA guard, three-round bound, failure recovery and notification privacy; verify agent transport before enabling it.
 - [ ] Obtain owner pilot verdict and rollout approval; record evidence in the dedicated implementation/rollout Issue(s), cross-referenced to #117.
 
 ## Phase 3 — rollout and retirement
