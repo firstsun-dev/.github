@@ -122,6 +122,17 @@ on:
         description: 'JSON array of {"id","cmd"} - fast checks (lint, check, build, unit, fast integration ...). Runs on every eligible push and PR. Ids are unique, lowercase, dashes allowed.'
         type: string
         default: ''
+      combine_verify_tasks:
+        description: >
+          Optional opt-in batching for lightweight verify_tasks (e.g. "lint,typecheck,format" or "*" for all): merges matching tasks
+          into ONE Verify job so they share a single checkout and pnpm install instead of opening separate runner containers.
+          Empty (default) keeps every task in its own matrix job (100% backward-compatible).
+        type: string
+        default: ''
+      combine_verify_id:
+        description: 'Matrix task id for the combined Verify job when combine_verify_tasks merges 2+ tasks (default: static).'
+        type: string
+        default: static
       test_tasks:
         description: 'JSON array of {"id","cmd"} - costly checks (heavy integration, contract ...). Runs on pull_request and merge_group only. Empty is valid.'
         type: string
@@ -411,6 +422,8 @@ jobs:
       app_version: ${{ inputs.app_version }}
       runner: ${{ inputs.runner }}
       verify_tasks: ${{ inputs.verify_tasks }}
+      combine_verify_tasks: ${{ inputs.combine_verify_tasks }}
+      combine_verify_id: ${{ inputs.combine_verify_id }}
       test_tasks: ${{ inputs.test_tasks }}
       ci_env: ${{ inputs.ci_env }}
       use_mailpit: ${{ inputs.use_mailpit }}

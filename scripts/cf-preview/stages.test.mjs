@@ -1,6 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { parseTasks, routeEvent, ciTargetEnv, runnerFor, planCi, gateVerdict, MAX_TASKS, HOSTED_RUNNER, APPROVED_HOSTED_RUNNERS, RUNNER_CLASSES, planOutputs } from '../../actions/cf-preview/stages.mjs';
+import {
+  parseTasks, parseCombineVerifyIds, combineVerifyTasks, routeEvent, ciTargetEnv, runnerFor, planCi, gateVerdict,
+  MAX_TASKS, DEFAULT_COMBINE_VERIFY_ID, HOSTED_RUNNER, APPROVED_HOSTED_RUNNERS, RUNNER_CLASSES, planOutputs,
+} from '../../actions/cf-preview/stages.mjs';
 
 const T = (id, cmd = 'true') => ({ id, cmd });
 
@@ -111,4 +114,98 @@ test('planOutputs: the CI step environment reaches the plan', () => {
   assert.deepEqual(runners(env), SPLIT);
   assert.deepEqual(runners({ ...env, RUNNER: 'my-pool' }), ['my-pool', 'my-pool']);
   assert.deepEqual(runners({ ...env, IS_FORK: 'true' }), [HOSTED_RUNNER, HOSTED_RUNNER]);
+});
+
+// ---- opt-in verify task combining -------------------------------------------------------------------------------------------
+
+test('parseCombineVerifyIds: empty, wildcard, comma/space lists and malformed rejections', () => {
+  assert.equal(parseCombineVerifyIds(''), null);
+  assert.equal(parseCombineVerifyIds('   '), null);
+  assert.equal(parseCombineVerifyIds('*'), '*');
+  assert.deepEqual(parseCombineVerifyIds('lint,typecheck,format'), ['lint', 'typecheck', 'format']);
+  assert.deepEqual(parseCombineVerifyIds('  lint   typecheck, check  '), ['lint', 'typecheck', 'check']);
+  for (const bad of ['*,lint', 'lint,*', 'Lint', 'lint;rm', 'lint,lint', '-bad']) {
+    assert.throws(() => parseCombineVerifyIds(bad), /combine_verify_tasks/, bad);
+  }
+});
+
+test('combineVerifyTasks: disabled by default (100% backward-compatible)', () => {
+  const tasks = [T('lint', 'pnpm lint'), T('typecheck', 'pnpm typecheck'), T('build', 'pnpm build')];
+  const r = combineVerifyTasks(tasks);
+  assert.deepEqual(r.tasks, tasks);
+  assert.deepEqual(r.combined, []);
+  assert.deepEqual(r.warnings, []);
+});
+
+test('combineVerifyTasks: combines 2+ matching tasks into one entry at the first match position, preserving order', () => {
+  const tasks = [
+    T('unit', 'pnpm test:unit'),
+    T('lint', 'pnpm lint'),
+    T('build', 'pnpm build'),
+    T('typecheck', 'pnpm typecheck'),
+    T('format', 'pnpm format:check'),
+  ];
+  const r = combineVerifyTasks(tasks, { combine: 'format,lint,typecheck' });
+  assert.deepEqual(r.combined, ['lint', 'typecheck', 'format']);
+  assert.deepEqual(r.warnings, []);
+  assert.equal(r.tasks.length, 3);
+  assert.deepEqual(r.tasks[0], T('unit', 'pnpm test:unit'));
+  assert.equal(r.tasks[1].id, DEFAULT_COMBINE_VERIFY_ID);
+  assert.equal(r.tasks[1].cmd, '');
+  assert.deepEqual(JSON.parse(r.tasks[1].tasks_json), [
+    T('lint', 'pnpm lint'),
+    T('typecheck', 'pnpm typecheck'),
+    T('format', 'pnpm format:check'),
+  ]);
+  assert.deepEqual(r.tasks[2], T('build', 'pnpm build'));
+});
+
+test('combineVerifyTasks: wildcard merges all verify tasks; custom combine_verify_id is applied', () => {
+  const tasks = [T('lint', 'pnpm lint'), T('check', 'pnpm check'), T('build', 'pnpm build')];
+  const r = combineVerifyTasks(tasks, { combine: '*', combineId: 'fast-checks' });
+  assert.deepEqual(r.combined, ['lint', 'check', 'build']);
+  assert.equal(r.tasks.length, 1);
+  assert.equal(r.tasks[0].id, 'fast-checks');
+  assert.equal(r.tasks[0].cmd, '');
+  assert.deepEqual(JSON.parse(r.tasks[0].tasks_json), tasks);
+});
+
+test('combineVerifyTasks: 0 or 1 matching task stays untouched; missing ids warn without breaking dynamic task lists', () => {
+  const single = [T('lint', 'pnpm lint'), T('build', 'pnpm build')];
+  const r1 = combineVerifyTasks(single, { combine: 'lint,typecheck' });
+  assert.deepEqual(r1.tasks, single);
+  assert.deepEqual(r1.combined, []);
+  assert.equal(r1.warnings.length, 1);
+  assert.match(r1.warnings[0], /typecheck/);
+
+  const empty = combineVerifyTasks([], { combine: 'lint,typecheck' });
+  assert.deepEqual(empty.tasks, []);
+  assert.deepEqual(empty.warnings, []);
+});
+
+test('combineVerifyTasks: rejects invalid combine_verify_id and collisions with uncombined tasks', () => {
+  const tasks = [T('lint', 'pnpm lint'), T('typecheck', 'pnpm typecheck'), T('static', 'pnpm static')];
+  assert.throws(() => combineVerifyTasks(tasks, { combine: 'lint,typecheck' }), /collides/);
+  // Absorbing a task that itself has the combine_verify_id is NOT a collision.
+  const absorbed = combineVerifyTasks(tasks, { combine: 'lint,static', combineId: 'static' });
+  assert.equal(absorbed.tasks.length, 2);
+  assert.equal(absorbed.tasks[0].id, 'static');
+  assert.throws(() => combineVerifyTasks(tasks, { combine: '', combineId: 'Bad_Id' }), /combine_verify_id/);
+});
+
+test('planOutputs: wires COMBINE_VERIFY_TASKS and COMBINE_VERIFY_ID into verify_tasks output', () => {
+  const verifyTasks = JSON.stringify([T('lint', 'pnpm lint'), T('typecheck', 'pnpm typecheck'), T('build', 'pnpm build')]);
+  const baseEnv = { EVENT: 'push', REF: 'refs/heads/feat/x', IS_FORK: 'false', RUNNER: 'linux', VERIFY_TASKS: verifyTasks };
+
+  const plain = planOutputs(baseEnv);
+  assert.deepEqual(JSON.parse(plain.outputs.verify_tasks), [T('lint', 'pnpm lint'), T('typecheck', 'pnpm typecheck'), T('build', 'pnpm build')]);
+
+  const combined = planOutputs({ ...baseEnv, COMBINE_VERIFY_TASKS: 'lint,typecheck', COMBINE_VERIFY_ID: 'checks' });
+  const legs = JSON.parse(combined.outputs.verify_tasks);
+  assert.equal(legs.length, 2);
+  assert.equal(legs[0].id, 'checks');
+  assert.equal(legs[0].cmd, '');
+  assert.deepEqual(JSON.parse(legs[0].tasks_json), [T('lint', 'pnpm lint'), T('typecheck', 'pnpm typecheck')]);
+  assert.deepEqual(legs[1], T('build', 'pnpm build'));
+  assert.match(combined.summary, /combined=\[lint,typecheck\]->checks/);
 });
