@@ -34,7 +34,7 @@ static() {
 }
 unit() {
   local rc=0
-  run "node unit" node --test scripts/cf-preview/lib.test.mjs scripts/cf-preview/delivery.test.mjs scripts/cf-preview/stages.test.mjs scripts/cf-preview/artifact.test.mjs scripts/cf-preview/cli.test.mjs scripts/cf-preview-gc/gc.test.mjs scripts/mcp/mcp-smoke.test.mjs || rc=1
+  run "node unit" node --test scripts/cf-preview/lib.test.mjs scripts/cf-preview/delivery.test.mjs scripts/cf-preview/stages.test.mjs scripts/cf-preview/run-checks.test.mjs scripts/cf-preview/artifact.test.mjs scripts/cf-preview/cli.test.mjs scripts/cf-preview-gc/gc.test.mjs scripts/mcp/mcp-smoke.test.mjs || rc=1
   run "parse-env" scripts/cf-preview/test-parse-env.sh || rc=1
   return "$rc"
 }

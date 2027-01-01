@@ -20,6 +20,12 @@ export const SMOKE_MODES = ['full', 'basic', 'skip'];
 export const NATIVE_DEV_NAME = 'dev';
 /** Preview names no GC / retention action may ever delete (the stable Dev). PR Previews are `pr-<number>` and can never collide with it. */
 export const RESERVED_PREVIEW_NAMES = [NATIVE_DEV_NAME];
+/**
+ * Pull-request actors whose runs do not receive repository/environment Actions secrets (Dependabot PRs only receive Dependabot secrets).
+ * Their PRs keep full credential-free CI (Verify / Test / E2E / CI Gate) and skip remote Delivery & D1 Migration.
+ */
+export const NO_SECRET_PR_ACTORS = ['dependabot[bot]'];
+export const isNoSecretPrActor = (actor = '') => NO_SECRET_PR_ACTORS.includes(String(actor ?? '').toLowerCase());
 
 const SLOT = { 'production/worker': 'production', 'preview/native-preview': 'native-branch', 'dev/native-preview': 'native-dev', 'dev/worker': 'persistent-dev' };
 const ENVIRONMENT_SUFFIX = { production: 'prod', 'native-branch': 'preview', 'native-dev': 'native-dev', 'persistent-dev': 'dev' };
@@ -77,7 +83,7 @@ export const devOnPrEffective = ({ devOnPr = true, devDriver = 'none' } = {}) =>
  * The stable Dev is reached ONLY by a manual dispatch of the approved ref or by a same-repository PR (dev_on_pr, on by default; a caller opts out with false).
  * No other automatic event ever reaches it (a push never does), and neither path can reach Production.
  */
-export function resolveDelivery({ event, ref = '', isFork = false, prAction = '', previewPolicy = 'none', devDriver = 'none', dispatchTarget = '', approvedDevRef = '', devOnPr = true }) {
+export function resolveDelivery({ event, ref = '', isFork = false, actor = '', prAction = '', previewPolicy = 'none', devDriver = 'none', dispatchTarget = '', approvedDevRef = '', devOnPr = true }) {
   if (!PREVIEW_POLICIES.includes(previewPolicy)) throw new Error(`Unknown preview_policy '${previewPolicy}' (expected ${PREVIEW_POLICIES.join(' | ')})`);
   if (!DEV_DRIVERS.includes(devDriver)) throw new Error(`Unknown dev_driver '${devDriver}' (expected ${DEV_DRIVERS.join(' | ')})`);
   if (approvedDevRef !== '' && !String(approvedDevRef).startsWith('refs/heads/')) throw new Error(`approved_dev_ref '${approvedDevRef}' must be a branch ref (refs/heads/...)`);
@@ -90,7 +96,7 @@ export function resolveDelivery({ event, ref = '', isFork = false, prAction = ''
       if (ref !== approvedDevRef) throw new Error(`manual Dev promotion rejected: ref '${ref}' is not the approved_dev_ref '${approvedDevRef}'; nothing was changed`);
       return { target: 'dev', driver: devDriver };
     case 'pull_request':
-      if (isFork || prAction === 'closed') return null;
+      if (isFork || prAction === 'closed' || isNoSecretPrActor(actor)) return null;
       if (devOnPrEffective({ devOnPr, devDriver })) return { target: 'dev', driver: devDriver };
       return previewPolicy === 'pr' ? { target: 'preview', driver: 'native-preview' } : null;
     case 'push':
@@ -419,14 +425,15 @@ export function rollbackVerdict({ rbResult = '', rbVerify = '', rbLevel = '' }) 
 //   everything else              -> a private per-run group (never queues behind a deploy)
 // For a verify call the YAML applies the same rule to the DEPLOY call's inputs (phase_state.inputs), never to a caller-supplied string.
 // ---------------------------------------------------------------------------------------------------------------------
-export function runLockGroup({ event, ref, inputs, runId, isFork = false, prNumber = '', prAction = '' }) {
+export function runLockGroup({ event, ref, inputs, runId, isFork = false, actor = '', prNumber = '', prAction = '' }) {
   const s = (k) => (inputs?.[k] == null ? '' : String(inputs[k]));
   const on = (k) => inputs?.[k] === true || inputs?.[k] === 'true';
   const scope = s('d1_lock_scope') || s('app_name');
-  const devOnPr = event === 'pull_request' && !isFork && prAction !== 'closed' && devOnPrEffective({ devOnPr: inputs?.dev_on_pr == null ? true : on('dev_on_pr'), devDriver: s('dev_driver') });
+  const eligiblePr = event === 'pull_request' && !isFork && !isNoSecretPrActor(actor);
+  const devOnPr = eligiblePr && prAction !== 'closed' && devOnPrEffective({ devOnPr: inputs?.dev_on_pr == null ? true : on('dev_on_pr'), devDriver: s('dev_driver') });
   if ((event === 'workflow_dispatch' && s('dispatch_target') === 'dev') || devOnPr) return on('d1_migrations') ? `cfv2-nonprod-d1-${scope}` : `cfv2-shared-dev-${s('app_name')}`;
   if (event === 'push' && ref === 'refs/heads/main') return `cfv2-prod-${scope}`;
-  if (event === 'pull_request' && !isFork && s('preview_policy') === 'pr' && prNumber !== '') return `cfv2-${s('app_name')}-pr-${prNumber}`;
+  if (eligiblePr && s('preview_policy') === 'pr' && prNumber !== '') return `cfv2-${s('app_name')}-pr-${prNumber}`;
   return `cfv2-run-${runId}`;
 }
 
@@ -438,20 +445,20 @@ export function runLockGroup({ event, ref, inputs, runId, isFork = false, prNumb
 const plainObject = (o) => o !== null && typeof o === 'object' && !Array.isArray(o);
 
 /** Descriptor for a verify call, from the validated phase_state of the deploy call. `repo` = this run's repository. */
-export function restoreDescriptor(state, { repo, runId = '0', event = '', ref = '', isFork = false, prNumber = '', prAction = '' }) {
+export function restoreDescriptor(state, { repo, runId = '0', event = '', ref = '', isFork = false, actor = '', prNumber = '', prAction = '' }) {
   if (!plainObject(state)) throw new Error('phase_state is not an object');
   if (!plainObject(state.inputs) || !state.inputs.app_name) throw new Error('phase_state.inputs.app_name is missing: cannot bind the hand-off to an application');
   const app = String(state.inputs.app_name);
   // The handoff's run-level group must be exactly what the deploy call's own inputs imply here (same rule as the workflow's top-level
   // concurrency expression). A `cfv2-run-<id>` fallback group carries the deploy run's id, which only has to be numeric.
-  const expectedGroup = runLockGroup({ event, ref, inputs: state.inputs, runId, isFork, prNumber, prAction });
+  const expectedGroup = runLockGroup({ event, ref, inputs: state.inputs, runId, isFork, actor, prNumber, prAction });
   if (expectedGroup.startsWith('cfv2-run-') ? !/^cfv2-run-\d+$/.test(String(state.group ?? '')) : state.group !== expectedGroup) {
     throw new Error(`phase_state.group '${state.group}' is not the lock identity the deploy inputs imply ('${expectedGroup}'); refusing to verify under another lock`);
   }
   const d = validateDescriptor(state.descriptor);
   // The descriptor must be exactly the delivery the deploy call's own inputs plan for THIS event (a swapped target / driver is rejected here).
   const planned = resolveDelivery({
-    event, ref, isFork, prAction, previewPolicy: String(state.inputs.preview_policy ?? '') || 'none', devDriver: String(state.inputs.dev_driver ?? '') || 'none',
+    event, ref, isFork, actor, prAction, previewPolicy: String(state.inputs.preview_policy ?? '') || 'none', devDriver: String(state.inputs.dev_driver ?? '') || 'none',
     dispatchTarget: String(state.inputs.dispatch_target ?? ''), approvedDevRef: String(state.inputs.approved_dev_ref ?? ''),
     devOnPr: state.inputs.dev_on_pr == null ? true : state.inputs.dev_on_pr === true || state.inputs.dev_on_pr === 'true',
   });
@@ -474,7 +481,7 @@ export function restoreDescriptor(state, { repo, runId = '0', event = '', ref = 
 // ---------------------------------------------------------------------------------------------------------------------
 const STAGES = ['build', 'precheck', 'migrate', 'publish', 'verify', 'app-smoke', 'rollback'];
 
-export function validateInit({ inputs, target, kind = '', stage = 'all', d1Expect = '', descriptor = '', callInputs = '', event, ref, isFork = false, prAction = '', previewSecrets = '', smokeSecrets = '' }) {
+export function validateInit({ inputs, target, kind = '', stage = 'all', d1Expect = '', descriptor = '', callInputs = '', event, ref, isFork = false, actor = '', prAction = '', previewSecrets = '', smokeSecrets = '' }) {
   if (inputs === null || typeof inputs !== 'object' || Array.isArray(inputs)) throw new Error('inputs_json is not an object');
   const s = (k) => (inputs[k] == null ? '' : String(inputs[k]));
   if (!descriptor) throw new Error('a delivery descriptor is required');
@@ -499,7 +506,7 @@ export function validateInit({ inputs, target, kind = '', stage = 'all', d1Expec
   // descriptor was already tied to the deploy call's inputs by restoreDescriptor.)
   if (d.phase !== 'verify') {
     const planned = resolveDelivery({
-      event, ref, isFork, prAction, previewPolicy: s('preview_policy') || 'none', devDriver: s('dev_driver') || 'none',
+      event, ref, isFork, actor, prAction, previewPolicy: s('preview_policy') || 'none', devDriver: s('dev_driver') || 'none',
       dispatchTarget: s('dispatch_target'), approvedDevRef: s('approved_dev_ref'), devOnPr: s('dev_on_pr') === '' ? true : s('dev_on_pr') === 'true',
     });
     if (!planned || planned.target !== d.target || planned.driver !== d.driver) throw new Error(`delivery mismatch (this event plans '${planned ? `${planned.target}/${planned.driver}` : 'nothing'}', engine '${d.target}/${d.driver}'); refusing to deploy`);

@@ -16,3 +16,9 @@ paths:
     ignore:
       - 'specifying action "\$/[a-z/-]+" in invalid format because ref is missing'
       - 'reusable workflow call "\$/\.github/workflows/_cf-worker-[a-z-]+\.yml" at "uses" is not following the format'
+  .github/workflows/_workflow-supply-chain.yml:
+    ignore:
+      - 'specifying action "\$/[a-z/-]+" in invalid format because ref is missing'
+  .github/workflows/workflow-supply-chain-ci.yml:
+    ignore:
+      - 'reusable workflow call "\$/\.github/workflows/_workflow-supply-chain\.yml" at "uses" is not following the format'

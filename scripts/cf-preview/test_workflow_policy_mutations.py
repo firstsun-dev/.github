@@ -225,6 +225,9 @@ class Mutations(unittest.TestCase):
             ("release in deploy phase", V2, lambda d: d["jobs"]["release"].update({"if": d["jobs"]["release"]["if"].replace(" && inputs.pipeline_phase != 'deploy'", "")}), "Release must NOT run when pipeline_phase is deploy"),
             ("release after rollback", V2, lambda d: d["jobs"]["release"].update({"if": d["jobs"]["release"]["if"].replace(" && needs.delivery.outputs.rollback_result == ''", "")}), "Release must NOT run when rollback"),
             ("plan for fork pr", V2, lambda d: d["jobs"]["plan"].update({"if": d["jobs"]["plan"]["if"].replace("github.event.pull_request.head.repo.full_name == github.repository && ", "")}), "Plan .* must NOT run for fork PR"),
+            ("plan for dependabot pr", V2, lambda d: d["jobs"]["plan"].update({"if": d["jobs"]["plan"]["if"].replace(" && github.actor != 'dependabot[bot]'", "")}), "Plan .* must NOT run for dependabot\\[bot\\] PR"),
+            ("plan actor forwarding dropped", V2, lambda d: d["jobs"]["plan"]["steps"][-2]["env"].pop("ACTOR"), "must pass github.actor via --actor"),
+            ("init actor forwarding dropped", ACTION, lambda d: d["runs"]["steps"][step(d, command="init")]["env"].pop("CFV2_ACTOR"), "must forward github.actor via CFV2_ACTOR"),
             ("delivery smoke in deploy phase", DELIVERY, lambda d: d["jobs"]["smoke"].update({"if": d["jobs"]["smoke"]["if"].replace(" && inputs.phase != 'deploy'", "")}), "phase 'deploy' job gating"),
             ("setup in publish stage", ACTION, lambda d: d["runs"]["steps"][step(d, uses="$/actions/setup")].update({"if": "inputs.stage != 'verify'"}), "stage publish .* must not install"),
             ("guard start in build", ACTION, lambda d: d["runs"]["steps"][step(d, command="guard start")].update({"if": "inputs.stage != 'verify'"}), "must not run in token-less"),
@@ -253,6 +256,7 @@ class Mutations(unittest.TestCase):
             ("missing pr permission", V2, lambda d: d["jobs"]["migration"]["permissions"].pop("pull-requests"), "without pull-requests read permission"),
             ("dev_on_pr without dev", V2, lambda d: d["jobs"]["ci"]["with"].update(dev_on_pr="${{ inputs.dev_on_pr }}"), "depends on inputs.dev_on_pr"),
             ("native dev concurrency dropped", V2, lambda d: d["concurrency"].update(group=d["concurrency"]["group"].replace("inputs.dev_driver != 'none'", "inputs.dev_driver == 'worker'")), "differs from runLockGroup|Native Dev"),
+            ("dependabot pr lock group dropped", V2, lambda d: d["concurrency"].update(group=d["concurrency"]["group"].replace(" && github.actor != 'dependabot[bot]'", "")), "differs from runLockGroup|dependabot\\[bot\\] PR"),
             ("run group drifts from js", V2, lambda d: d["concurrency"].update(group=d["concurrency"]["group"].replace("cfv2-prod-{0}", "cfv2-live-{0}")), "differs from runLockGroup"),
             ("mcp without production guard", MCP, lambda d: d["jobs"]["upstream-smoke"].update({"if": d["jobs"]["upstream-smoke"]["if"].replace(" && inputs.deploy_target == 'production'", "")}), r"upstream-smoke.* must NOT run when the target is a Preview"),
             ("mcp continue-on-error", MCP, lambda d: d["jobs"]["portal"]["steps"][-1].update({"continue-on-error": True}), "must not continue-on-error"),
@@ -273,6 +277,16 @@ class Mutations(unittest.TestCase):
             ("routing overrides a custom pool", DELIVERY, runs_on("rollback", any_runner), "must be the caller runner"),
             ("the plan step loses the caller runner", CI, lambda d: d["jobs"]["plan"]["steps"][step(d["jobs"]["plan"], uses="cf-tools") + 1]["env"].pop("RUNNER"), "must be the caller runner"),
             ("routing evaluated before the fork guard", DELIVERY, runs_on("deploy", "${{ inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}"), "for a FORK pull request"),
+        ])
+
+    def test_fail_verify_combine_contracts(self):
+        self.check_cases([
+            ("v2 non-empty default breaks opt-in", V2, lambda d: call(d)["inputs"]["combine_verify_tasks"].update(default="lint,typecheck"), "empty default"),
+            ("v2 drops combine_verify_tasks forwarding", V2, lambda d: d["jobs"]["ci"]["with"].pop("combine_verify_tasks"), "must forward inputs.combine_verify_tasks"),
+            ("v2 drops combine_verify_id forwarding", V2, lambda d: d["jobs"]["ci"]["with"].pop("combine_verify_id"), "must forward inputs.combine_verify_id"),
+            ("ci plan drops COMBINE_VERIFY_TASKS env", CI, lambda d: d["jobs"]["plan"]["steps"][-1]["env"].pop("COMBINE_VERIFY_TASKS"), "combine_verify_tasks did not combine"),
+            ("ci plan drops COMBINE_VERIFY_ID env", CI, lambda d: d["jobs"]["plan"]["steps"][-1]["env"].pop("COMBINE_VERIFY_ID"), "combine_verify_id did not reach"),
+            ("ci verify drops tasks_json forwarding", CI, lambda d: d["jobs"]["verify"]["steps"][step(d["jobs"]["verify"], uses="cf-ci-check")]["with"].pop("tasks_json"), "must forward matrix.task.tasks_json"),
         ])
 
     def test_fail_build_image_contracts(self):

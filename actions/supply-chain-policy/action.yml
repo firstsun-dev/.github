@@ -1,0 +1,94 @@
+name: Supply Chain Policy Check
+description: >
+  Enforces Firstsun Dev GitHub Actions supply-chain policy (External Actions
+  pinned via major version tags `^v[0-9]+$` + actions.lock, Reusable Workflows
+  pinned via 40-char full SHA, composite actions pinned via 40-char full SHA)
+  and resolves the effective zizmor configuration file path for the calling
+  repository. Called as `uses: $/actions/supply-chain-policy` from
+  `_workflow-supply-chain.yml`.
+
+inputs:
+  check_actions:
+    description: 'Also validate composite actions under actions/ and .github/actions/'
+    required: false
+    default: 'true'
+  require_lockfile:
+    description: 'Require .github/workflows/actions.lock to exist and list every workflow'
+    required: false
+    default: 'true'
+  allow_non_major:
+    description: 'Optional newline- or comma-separated allowlist of exact owner/repo[/subpath] actions whose upstream publishes no major version tag'
+    required: false
+    default: ''
+  zizmor_config:
+    description: 'Optional explicit path to a zizmor config file in the caller repository'
+    required: false
+    default: ''
+
+outputs:
+  zizmor_config_path:
+    description: 'Resolved zizmor configuration path (explicit input > repo config > org default)'
+    value: ${{ steps.resolve-config.outputs.zizmor_config_path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve zizmor configuration
+      id: resolve-config
+      shell: bash
+      env:
+        EXPLICIT_CONFIG: ${{ inputs.zizmor_config }}
+      run: |
+        set -euo pipefail
+        if [ -n "$EXPLICIT_CONFIG" ]; then
+          if [ ! -f "$EXPLICIT_CONFIG" ]; then
+            echo "::error::Specified zizmor_config '$EXPLICIT_CONFIG' does not exist"
+            exit 1
+          fi
+          cfg="$EXPLICIT_CONFIG"
+        else
+          cfg=""
+          for candidate in .github/zizmor.yml .github/zizmor.yaml zizmor.yml zizmor.yaml; do
+            if [ -f "$candidate" ]; then
+              cfg="$candidate"
+              break
+            fi
+          done
+          if [ -z "$cfg" ]; then
+            cfg="$GITHUB_ACTION_PATH/zizmor.default.yml"
+          fi
+        fi
+        echo "Using zizmor config: $cfg"
+        echo "zizmor_config_path=$cfg" >> "$GITHUB_OUTPUT"
+
+    - name: Validate supply-chain policy
+      id: policy
+      shell: bash
+      env:
+        CHECK_ACTIONS: ${{ inputs.check_actions }}
+        REQUIRE_LOCKFILE: ${{ inputs.require_lockfile }}
+        ALLOW_NON_MAJOR: ${{ inputs.allow_non_major }}
+      run: |
+        set -euo pipefail
+        PY="python3"
+        if ! "$PY" -c 'import yaml' >/dev/null 2>&1; then
+          VENV_DIR="${RUNNER_TEMP:-/tmp}/supply-chain-policy-venv"
+          if [ ! -x "$VENV_DIR/bin/python" ]; then
+            python3 -m venv "$VENV_DIR"
+            "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check pyyaml==6.0.2
+          fi
+          PY="$VENV_DIR/bin/python"
+        fi
+
+        args=(--root "." --github-annotations)
+        if [ "$CHECK_ACTIONS" != "true" ]; then
+          args+=(--no-check-actions)
+        fi
+        if [ "$REQUIRE_LOCKFILE" != "true" ]; then
+          args+=(--no-require-lockfile)
+        fi
+        if [ -n "$ALLOW_NON_MAJOR" ]; then
+          args+=(--allow-non-major "$ALLOW_NON_MAJOR")
+        fi
+
+        "$PY" "$GITHUB_ACTION_PATH/check_policy.py" "${args[@]}"

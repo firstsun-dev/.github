@@ -35,6 +35,14 @@ on:
         description: 'JSON array of {"id","cmd"}: fast checks (lint, check, build, unit, fast integration, ...). Runs on every eligible push and PR.'
         type: string
         default: ''
+      combine_verify_tasks:
+        description: 'Optional opt-in batching for lightweight verify_tasks (e.g. "lint,typecheck,format" or "*" for all): merges matching tasks into one Verify job sharing a single checkout and pnpm install. Empty (default) keeps every task in its own job.'
+        type: string
+        default: ''
+      combine_verify_id:
+        description: 'Matrix task id for the combined Verify job when combine_verify_tasks merges 2+ tasks (default: static).'
+        type: string
+        default: static
       test_tasks:
         description: 'JSON array of {"id","cmd"}: costly checks (heavy integration, contract, ...). Runs on pull_request and merge_group only. Empty is valid.'
         type: string
@@ -112,6 +120,8 @@ jobs:
           REF: ${{ github.ref }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           VERIFY_TASKS: ${{ inputs.verify_tasks }}
+          COMBINE_VERIFY_TASKS: ${{ inputs.combine_verify_tasks }}
+          COMBINE_VERIFY_ID: ${{ inputs.combine_verify_id }}
           TEST_TASKS: ${{ inputs.test_tasks }}
           E2E_CMD: ${{ inputs.test_e2e_cmd }}
           RUNNER: ${{ inputs.runner }}
@@ -129,11 +139,12 @@ jobs:
     runs-on: ${{ needs.plan.outputs.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: $/actions/cf-ci-check
         with:
           title: Verify ${{ matrix.task.id }}
           cmd: ${{ matrix.task.cmd }}
+          tasks_json: ${{ matrix.task.tasks_json }}
           app_path: ${{ inputs.app_path }}
           build_env_prod: ${{ inputs.build_env_prod }}
           build_env_preview: ${{ inputs.build_env_preview }}
@@ -154,7 +165,7 @@ jobs:
     runs-on: ${{ needs.plan.outputs.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: $/actions/cf-ci-check
         with:
           title: Test ${{ matrix.task.id }}
@@ -182,7 +193,7 @@ jobs:
     env:
       E2E_ENV: ${{ inputs.test_e2e_env }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: $/actions/cf-tools
       - name: Import E2E env
         run: node "$TOOLS_DIR/parse-env.mjs" E2E_ENV "$GITHUB_ENV"

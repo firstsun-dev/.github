@@ -80,7 +80,7 @@ on:
         default: ''
       preview_policy:
         description: >
-          none | pr. `pr` = a same-repository PR gets ONE Native Preview `pr-<number>` after its CI Gate passed (fork PRs never deploy; the PR never migrates a remote D1). none = no Preview.
+          none | pr. `pr` = a same-repository PR gets ONE Native Preview `pr-<number>` after its CI Gate passed (fork PRs and `dependabot[bot]` PRs never deploy; the PR never migrates a remote D1). none = no Preview.
         type: string
         default: none
       dev_driver:
@@ -95,7 +95,7 @@ on:
         default: ''
       dev_on_pr:
         description: >
-          true (default) = a same-repository PR (opened / synchronize / reopened; never a fork, never `closed`) of an application WITH a Dev (dev_driver != none) is delivered to the stable
+          true (default) = a same-repository PR (opened / synchronize / reopened; never a fork, never `dependabot[bot]`, never `closed`) of an application WITH a Dev (dev_driver != none) is delivered to the stable
           Dev after its CI Gate passed, exactly like an approved manual promotion (same Dev driver, Environment, shared-Dev lock, migration and smoke; the Dev is last-writer-wins). A run
           delivers ONE target: where preview_policy is also `pr` the Dev wins, so a caller that wants its per-PR Preview sets false. false = a PR never reaches Dev. No effect without a
           dev_driver. The caller must select the Dev SMOKE_ENV secret for a PR (the engine cannot tell the Dev secret from the Production one).
@@ -122,6 +122,17 @@ on:
         description: 'JSON array of {"id","cmd"} - fast checks (lint, check, build, unit, fast integration ...). Runs on every eligible push and PR. Ids are unique, lowercase, dashes allowed.'
         type: string
         default: ''
+      combine_verify_tasks:
+        description: >
+          Optional opt-in batching for lightweight verify_tasks (e.g. "lint,typecheck,format" or "*" for all): merges matching tasks
+          into ONE Verify job so they share a single checkout and pnpm install instead of opening separate runner containers.
+          Empty (default) keeps every task in its own matrix job (100% backward-compatible).
+        type: string
+        default: ''
+      combine_verify_id:
+        description: 'Matrix task id for the combined Verify job when combine_verify_tasks merges 2+ tasks (default: static).'
+        type: string
+        default: static
       test_tasks:
         description: 'JSON array of {"id","cmd"} - costly checks (heavy integration, contract ...). Runs on pull_request and merge_group only. Empty is valid.'
         type: string
@@ -371,8 +382,8 @@ on:
 # E2E still run in parallel inside a run). `queue: max` keeps FIFO instead of cancelling an older pending run. The identity is the RESOURCE:
 #   main push                          -> cfv2-prod-<d1_lock_scope|app_name>
 #   workflow_dispatch target=dev       -> cfv2-nonprod-d1-<scope> with d1_migrations, else cfv2-shared-dev-<app_name> (never the Production group)
-#   same-repo PR with dev_on_pr        -> the same shared-Dev group as a manual Dev promotion
-#   same-repo PR with preview_policy pr -> cfv2-<app_name>-pr-<number>
+#   same-repo PR with dev_on_pr        -> the same shared-Dev group as a manual Dev promotion (never fork or dependabot[bot] PRs)
+#   same-repo PR with preview_policy pr -> cfv2-<app_name>-pr-<number> (never fork or dependabot[bot] PRs)
 #   anything else                      -> a private per-run group (never queues behind a deploy)
 # The `cfv2-` prefix is static on purpose: never reuse it (or ${{ github.workflow }}) in a CALLER group, or caller and callee deadlock.
 # GitHub evaluates this BEFORE any job, so it cannot read a Plan output: this is the one calculation that must live in YAML. Its canonical twin
@@ -380,7 +391,7 @@ on:
 # call's group before any mutation). A verify call (pipeline_phase=verify) schedules under the group its DEPLOY call recorded in phase_state.
 # `queue` is unknown to actionlint 1.7.12: .github/actionlint.yaml.
 concurrency:
-  group: ${{ inputs.pipeline_phase == 'verify' && (fromJSON(inputs.phase_state).group || format('cfv2-run-{0}', github.run_id)) || ((github.event_name == 'workflow_dispatch' && inputs.dispatch_target == 'dev') || (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository && inputs.dev_on_pr && inputs.dev_driver != 'none')) && (inputs.d1_migrations && format('cfv2-nonprod-d1-{0}', inputs.d1_lock_scope != '' && inputs.d1_lock_scope || inputs.app_name) || format('cfv2-shared-dev-{0}', inputs.app_name)) || (github.event_name == 'push' && github.ref == 'refs/heads/main') && format('cfv2-prod-{0}', inputs.d1_lock_scope != '' && inputs.d1_lock_scope || inputs.app_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && inputs.preview_policy == 'pr') && format('cfv2-{0}-pr-{1}', inputs.app_name, github.event.pull_request.number) || format('cfv2-run-{0}', github.run_id) }}
+  group: ${{ inputs.pipeline_phase == 'verify' && (fromJSON(inputs.phase_state).group || format('cfv2-run-{0}', github.run_id)) || ((github.event_name == 'workflow_dispatch' && inputs.dispatch_target == 'dev') || (github.event_name == 'pull_request' && github.event.action != 'closed' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && inputs.dev_on_pr && inputs.dev_driver != 'none')) && (inputs.d1_migrations && format('cfv2-nonprod-d1-{0}', inputs.d1_lock_scope != '' && inputs.d1_lock_scope || inputs.app_name) || format('cfv2-shared-dev-{0}', inputs.app_name)) || (github.event_name == 'push' && github.ref == 'refs/heads/main') && format('cfv2-prod-{0}', inputs.d1_lock_scope != '' && inputs.d1_lock_scope || inputs.app_name) || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && inputs.preview_policy == 'pr') && format('cfv2-{0}-pr-{1}', inputs.app_name, github.event.pull_request.number) || format('cfv2-run-{0}', github.run_id) }}
   queue: max
 
 permissions:
@@ -411,6 +422,8 @@ jobs:
       app_version: ${{ inputs.app_version }}
       runner: ${{ inputs.runner }}
       verify_tasks: ${{ inputs.verify_tasks }}
+      combine_verify_tasks: ${{ inputs.combine_verify_tasks }}
+      combine_verify_id: ${{ inputs.combine_verify_id }}
       test_tasks: ${{ inputs.test_tasks }}
       ci_env: ${{ inputs.ci_env }}
       use_mailpit: ${{ inputs.use_mailpit }}
@@ -433,7 +446,7 @@ jobs:
   # -------------------------------------------------------------------------
   plan:
     name: Delivery Plan
-    if: inputs.pipeline_phase == 'verify' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (inputs.preview_policy == 'pr' || (inputs.dev_on_pr && inputs.dev_driver != 'none'))) || github.event_name == 'workflow_dispatch' || inputs.dispatch_target != ''
+    if: inputs.pipeline_phase == 'verify' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' && (inputs.preview_policy == 'pr' || (inputs.dev_on_pr && inputs.dev_driver != 'none'))) || github.event_name == 'workflow_dispatch' || inputs.dispatch_target != ''
     runs-on: ${{ inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}
     timeout-minutes: 10
     outputs:
@@ -455,12 +468,12 @@ jobs:
       # Only a Production / Dev plan reads the project's Wrangler config (the D1 to migrate); a PR Preview (untrusted code, never migrates) is never checked out
       # here. A same-repository dev_on_pr PR is a Dev delivery that DOES migrate: its merge candidate (the revision CI tested) is checked out like the branch of a
       # manual Dev promotion, for DATA only (the config is parsed; no application code runs in this job and the tooling comes from this repository's commit).
-      - uses: actions/checkout@v6
-        if: inputs.pipeline_phase != 'verify' && (github.event_name != 'pull_request' || (inputs.dev_on_pr && inputs.dev_driver != 'none' && github.event.pull_request.head.repo.full_name == github.repository))
+      - uses: actions/checkout@v7
+        if: inputs.pipeline_phase != 'verify' && (github.event_name != 'pull_request' || (inputs.dev_on_pr && inputs.dev_driver != 'none' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: $/actions/cf-tools
@@ -473,10 +486,12 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           PHASE: ${{ inputs.pipeline_phase }}
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          ACTOR: ${{ github.actor }}
           PR_ACTION: ${{ github.event.action }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          APP_PATH: ${{ inputs.app_path }}
         run: |
-          node "$TOOLS_DIR/cli.mjs" plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --phase "$PHASE" --run-id "$GITHUB_RUN_ID" --fork "$IS_FORK" --pr-action "$PR_ACTION" --pr-number "$PR_NUMBER" --app-dir "$GITHUB_WORKSPACE/${{ inputs.app_path }}" | tee -a "$GITHUB_OUTPUT"
+          node "$TOOLS_DIR/cli.mjs" plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --phase "$PHASE" --run-id "$GITHUB_RUN_ID" --fork "$IS_FORK" --actor "$ACTOR" --pr-action "$PR_ACTION" --pr-number "$PR_NUMBER" --app-dir "$GITHUB_WORKSPACE/$APP_PATH" | tee -a "$GITHUB_OUTPUT"
       # The canonical URL, resolved BEFORE the build (a Preview's comes from the host Worker's Cloudflare-reported suffix; read-only). Build and Publish both
       # require the artifact and the published URL to equal it.
       - id: url
@@ -528,7 +543,7 @@ jobs:
       PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -620,7 +635,7 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: $/actions/setup

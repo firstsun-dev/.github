@@ -34,12 +34,14 @@ runs:
       run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
     - if: inputs.setup-node == 'true'
-      uses: actions/setup-node@v6
+      # Composite actions are not yet locked standalone by actions.lock (github/gh-actions-lock#183, #264); pin full SHA.
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
       with:
         node-version: ${{ inputs.node-version }}
 
     - if: inputs.setup-pnpm == 'true'
-      uses: pnpm/action-setup@v6
+      # Composite actions are not yet locked standalone by actions.lock (github/gh-actions-lock#183, #264); pin full SHA.
+      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       with:
         version: ${{ inputs.pnpm-version }}
 

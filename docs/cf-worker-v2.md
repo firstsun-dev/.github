@@ -28,7 +28,8 @@ Targets: `production`, `preview`, `dev`. Drivers: `worker` (production, or a rea
 | Event | Verify | Test | Delivery |
 | --- | --- | --- | --- |
 | feature push | yes | no | none |
-| same-repo PR (opened / synchronize / reopened) | yes, on the merge candidate | yes | `preview` (only with `preview_policy: pr`), after the CI Gate |
+| same-repo PR (opened / synchronize / reopened) | yes, on the merge candidate | yes | `preview` (only with `preview_policy: pr`) or `dev` (`dev_on_pr`), after the CI Gate |
+| `dependabot[bot]` PR (opened / synchronize / reopened) | yes, on the merge candidate | yes | never (GitHub Actions does not expose Actions repository/environment secrets to Dependabot-triggered `pull_request` runs; Migrate & Delivery are skipped while CI Gate passes) |
 | fork PR | only on the approved GitHub-hosted runner `ubuntu-24.04` (a constant, not an input) | same | never |
 | `merge_group` | yes | yes | none |
 | push to `main` | yes | no (ran pre-merge; protect `main` with the PR Gate) | `production` |
@@ -88,6 +89,7 @@ with:
   verify_tasks: >-
     [{"id":"lint","cmd":"pnpm run lint"},{"id":"check","cmd":"pnpm run check"},
      {"id":"build","cmd":"pnpm run build"},{"id":"unit","cmd":"pnpm run test:unit"}]
+  combine_verify_tasks: lint,check           # optional: run matching lightweight checks in ONE Verify job (default: '' = separate jobs)
   test_tasks: >-
     [{"id":"integration","cmd":"pnpm run test:integration"}]
   test_e2e_cmd: pnpm run test:e2e:ci        # optional E2E executor (own setup/build, browser variants, report artifact)
@@ -100,6 +102,10 @@ with:
 
 * **Tasks**: `{"id","cmd"}` only; ids unique per stage (`[a-z0-9-]`, ≤ 40 chars), commands non-empty, ≤ 12 tasks. Malformed lists fail the CI Plan before any command runs.
   An empty list is valid (an empty Test stage still yields a passing Gate). Commands run from `app_path`.
+* **Optional combined Verify mode (`combine_verify_tasks`, `combine_verify_id`)**: opt-in (default `combine_verify_tasks: ''`, 100% backward-compatible — callers that do not set it keep every task in its own matrix leg with unchanged job names).
+  Set `combine_verify_tasks` to a comma- or whitespace-separated list of lightweight static-check task ids (e.g. `lint,typecheck,format` or `lint,check`) — or `*` to combine all `verify_tasks` — to run those tasks sequentially inside **one** Verify job (`Verify (<combine_verify_id>)`, default `Verify (static)`) sharing a single `actions/checkout` and `pnpm install`.
+  Each combined subtask runs in its own isolated `bash -eo pipefail -c` subshell (so `cd`, `export`, and shell operator precedence never leak), runs all subtasks in order (`fail-fast: false` visibility), writes a per-task Markdown table to the Job Summary, and fails closed if any subtask fails.
+  If fewer than 2 matching tasks are present (for example with dynamic `verify_tasks` from change detection), tasks remain uncombined under their original ids; unknown ids emit a warning rather than failing dynamic callers. Uncombined tasks (such as `unit` or `build`) continue running in parallel as separate matrix legs, and the required check `<caller job> / CI / Gate` is unchanged.
 * **Gate**: job `Gate` (appears as `<caller job> / CI / Gate`). Every expected job must `success`, every unexpected one must be `skipped`, the Plan must succeed;
   failure, cancellation, unexpected skip or a missing result is red. Make **the Gate of the CI call** the required check; the caller job id keeps it unique per app in a monorepo.
 * **Preview** (`preview_policy: pr`): one Native Preview `pr-<number>` per same-repo PR, built from and published as the tested merge candidate (`tested_sha` = `artifact_sha` = `deployed_sha`) after CI passed, while recording and stale-guarding the PR head commit (`source_sha`). A Preview **never migrates a remote D1**

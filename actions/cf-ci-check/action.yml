@@ -1,16 +1,21 @@
 name: CF Worker CI check
 description: >
-  One validation job body (Lint, Typecheck, Unit, Integration, Build Validation): import the target build env and
-  ci_env as data, set up dependencies, run exactly ONE command, write a short summary. Never receives Cloudflare
-  credentials. The caller only checks out the app: the action itself is referenced as `$/actions/cf-ci-check` (this repository at the
-  running workflow's commit), so nothing from this repository ever lands in the app's workspace.
+  One validation job body (Lint, Typecheck, Unit, Integration, Build Validation, or a combined static-check batch): import the target
+  build env and ci_env as data, set up dependencies ONCE, run either one command (`cmd`) or a batch of tasks (`tasks_json`), write a short
+  summary. Never receives Cloudflare credentials. The caller only checks out the app: the action itself is referenced as `$/actions/cf-ci-check`
+  (this repository at the running workflow's commit), so nothing from this repository ever lands in the app's workspace.
 inputs:
   title:
     description: Check name for the summary
     required: true
   cmd:
-    description: The single command to run (passed through env, never interpolated)
-    required: true
+    description: Single command to run (passed through env, never interpolated; mutually exclusive with tasks_json)
+    required: false
+    default: ''
+  tasks_json:
+    description: Optional JSON array of {"id","cmd"} tasks to run sequentially in isolated subshells within this job (mutually exclusive with cmd)
+    required: false
+    default: ''
   app_path:
     description: Working directory of the app
     default: .
@@ -71,15 +76,32 @@ runs:
       working-directory: ${{ inputs.app_path }}
       env:
         CMD: ${{ inputs.cmd }}
+        TASKS_JSON: ${{ inputs.tasks_json }}
+        TITLE: ${{ inputs.title }}
         VITE_APP_ENV: ${{ steps.target.outputs.env }}
         VITE_APP_VERSION: ${{ inputs.app_version }}
-      run: bash -c "$CMD"
+      run: |
+        if [ -n "$TASKS_JSON" ] && [ -n "$CMD" ]; then
+          echo "::error::cf-ci-check accepts either cmd or tasks_json, not both"
+          exit 1
+        fi
+        if [ -n "$TASKS_JSON" ]; then
+          node "$GITHUB_ACTION_PATH/../cf-preview/run-checks.mjs"
+        elif [ -n "$CMD" ]; then
+          bash -c "$CMD"
+        else
+          echo "::error::cf-ci-check requires either cmd or tasks_json"
+          exit 1
+        fi
     - name: Summary
-      if: always()
+      if: always() && steps.check.outputs.summary_written != 'true'
       shell: bash
       env:
         OUTCOME: ${{ steps.check.outcome }}
         TITLE: ${{ inputs.title }}
         CMD: ${{ inputs.cmd }}
       run: |
-        { echo "### $TITLE: $OUTCOME"; echo '`'"$CMD"'`'; } >> "$GITHUB_STEP_SUMMARY"
+        {
+          echo "### $TITLE: $OUTCOME"
+          if [ -n "$CMD" ]; then echo '`'"$CMD"'`'; fi
+        } >> "$GITHUB_STEP_SUMMARY"

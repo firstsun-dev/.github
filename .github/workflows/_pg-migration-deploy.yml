@@ -37,7 +37,7 @@ jobs:
     env:
       ATLAS_VERSION: v1.3.0
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Install Atlas CLI
         run: |
@@ -47,8 +47,10 @@ jobs:
       - name: Apply migrations
         env:
           DATABASE_URL: ${{ secrets.database-url }}
+          MIGRATIONS_PATH: ${{ inputs.migrations-path }}
+          ATLAS_CONFIG: ${{ inputs.atlas-config }}
         run: |
           atlas migrate apply \
-            --dir "file://${{ inputs.migrations-path }}" \
-            --config "file://${{ inputs.atlas-config }}" \
+            --dir "file://${MIGRATIONS_PATH}" \
+            --config "file://${ATLAS_CONFIG}" \
             --url "$DATABASE_URL"

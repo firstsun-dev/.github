@@ -74,7 +74,7 @@ jobs:
       # `secrets` cannot be read in a step `if`.
       HAS_REGISTRY_LOGIN: ${{ secrets.REGISTRY_USERNAME != '' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 

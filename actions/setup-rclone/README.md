@@ -6,7 +6,7 @@ This action installs and configures `rclone` for Google Drive usage in GitHub Ac
 
 ```yaml
 - name: Setup rclone
-  uses: firstsun-dev/.github/actions/setup-rclone@main
+  uses: firstsun-dev/.github/actions/setup-rclone@v2
   with:
     gdrive_client_id: ${{ secrets.GDRIVE_CLIENT_ID }}
     gdrive_client_secret: ${{ secrets.GDRIVE_CLIENT_SECRET }}

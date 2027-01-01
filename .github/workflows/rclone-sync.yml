@@ -46,10 +46,10 @@ jobs:
     runs-on: ${{ inputs.runs_on }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Setup rclone
-        uses: firstsun-dev/.github/actions/setup-rclone@v1
+        uses: firstsun-dev/.github/actions/setup-rclone@v2
         with:
           gdrive_client_id: ${{ secrets.GDRIVE_CLIENT_ID }}
           gdrive_client_secret: ${{ secrets.GDRIVE_CLIENT_SECRET }}
@@ -58,8 +58,19 @@ jobs:
           remote_name: ${{ inputs.remote_name }}
 
       - name: Rclone Sync
-        run: rclone sync ${{ inputs.source_path }} "${{ inputs.remote_name }}:${{ inputs.dest_path }}" ${{ inputs.sync_args }}
+        env:
+          SOURCE_PATH: ${{ inputs.source_path }}
+          REMOTE_NAME: ${{ inputs.remote_name }}
+          DEST_PATH: ${{ inputs.dest_path }}
+          SYNC_ARGS: ${{ inputs.sync_args }}
+        run: |
+          read -r -a extra_args <<< "$SYNC_ARGS"
+          rclone sync "$SOURCE_PATH" "${REMOTE_NAME}:${DEST_PATH}" "${extra_args[@]}"
 
       - name: Rclone Check
         if: ${{ inputs.run_check }}
-        run: rclone check ${{ inputs.source_path }} "${{ inputs.remote_name }}:${{ inputs.dest_path }}" --size-only
+        env:
+          SOURCE_PATH: ${{ inputs.source_path }}
+          REMOTE_NAME: ${{ inputs.remote_name }}
+          DEST_PATH: ${{ inputs.dest_path }}
+        run: rclone check "$SOURCE_PATH" "${REMOTE_NAME}:${DEST_PATH}" --size-only
