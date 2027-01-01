@@ -103,15 +103,15 @@ def rendered(mapping, ctx):
     return {k: render(v, ctx) for k, v in (mapping or {}).items()}
 
 
-def pr_github(fork, action="synchronize", number=7, head_ref="feat", head_sha=HEAD_SHA):
+def pr_github(fork, action="synchronize", number=7, head_ref="feat", head_sha=HEAD_SHA, actor="octocat"):
     return {
-        "event_name": "pull_request", "repository": REPO, "ref": f"refs/pull/{number}/merge", "sha": SHA, "run_id": "99", "run_attempt": "1", "token": "<<SECRET:github.token>>",
+        "event_name": "pull_request", "repository": REPO, "ref": f"refs/pull/{number}/merge", "sha": SHA, "run_id": "99", "run_attempt": "1", "token": "<<SECRET:github.token>>", "actor": actor,
         "event": {"action": action, "pull_request": {"number": number, "head": {"ref": head_ref, "sha": head_sha, "repo": {"full_name": FORK_REPO if fork else REPO}}}},
     }
 
 
-def push_github(ref="refs/heads/main"):
-    return {"event_name": "push", "repository": REPO, "ref": ref, "sha": SHA, "run_id": "99", "run_attempt": "1", "event": {}}
+def push_github(ref="refs/heads/main", actor="octocat"):
+    return {"event_name": "push", "repository": REPO, "ref": ref, "sha": SHA, "run_id": "99", "run_attempt": "1", "actor": actor, "event": {}}
 
 
 def input_defaults(wf):
@@ -502,6 +502,9 @@ def check_repo(root="."):
             (True, "workflow_dispatch", {**push_github(), "event_name": "workflow_dispatch"}, {"dispatch_target": ""}),
             (True, "pipeline_phase=verify", push_github("refs/heads/feat"), {"pipeline_phase": "verify"}),
             (False, "fork PR", pr_github(True), {"preview_policy": "pr", "dev_on_pr": True, "dev_driver": "native-preview"}),
+            (False, "dependabot[bot] PR (dev_on_pr + preview)", pr_github(False, actor="dependabot[bot]"), {"preview_policy": "pr", "dev_on_pr": True, "dev_driver": "native-preview"}),
+            (False, "dependabot[bot] PR (preview only)", pr_github(False, actor="dependabot[bot]"), {"preview_policy": "pr", "dev_on_pr": False}),
+            (True, "dependabot[bot] PR with explicit dispatch_target", pr_github(False, actor="dependabot[bot]"), {"preview_policy": "pr", "dispatch_target": "dev"}),
             (False, "feature push", push_github("refs/heads/feat"), {"preview_policy": "pr", "dev_driver": "native-preview"}),
             (False, "merge_group", {**push_github("refs/heads/gh-readonly-queue/main/x"), "event_name": "merge_group"}, {"preview_policy": "pr"}),
             (False, "delete event", {**push_github(), "event_name": "delete"}, {}),
@@ -509,6 +512,15 @@ def check_repo(root="."):
         ]:
             if job_runs(v2["jobs"][pid], {"github": gh, "inputs": {**v2_def, **ov}}, {}) != ok:
                 fail(f"{V2}: Plan ('{pid}') must {'run' if ok else 'NOT run'} for {desc}")
+
+        if not job_runs(v2["jobs"][ciid], {"github": pr_github(False, actor="dependabot[bot]"), "inputs": {**v2_def, "preview_policy": "pr", "dev_on_pr": True, "dev_driver": "native-preview"}}, {}):
+            fail(f"{V2}: CI ('{ciid}') must still run for dependabot[bot] PR")
+        plan_step = next(st for st in steps_of(v2["jobs"][pid]) if re.search(r"cli\.mjs[\"']?\s+plan\b", str(st.get("run", ""))))
+        if "github.actor" not in refs_in(plan_step.get("env") or {}) or "--actor" not in str(plan_step.get("run", "")):
+            fail(f"{V2}: Plan ('{pid}') must pass github.actor via --actor to cli.mjs plan")
+        init_steps = [st for st in load(ACTION)["runs"]["steps"] if "engine.sh" in str(st.get("run", "")) and " init" in str(st.get("run", ""))]
+        if not init_steps or "github.actor" not in refs_in((init_steps[0].get("env") or {}).get("CFV2_ACTOR", "")):
+            fail(f"{ACTION}: init step must forward github.actor via CFV2_ACTOR")
 
         for ok, desc, gh, ov in [
             (True, "same-repo PR closed", pr_github(False, "closed"), {"preview_policy": "pr"}),
@@ -842,7 +854,8 @@ def check_repo(root="."):
                     yield e, False
         using = [(s, c) for s, c in all_exprs(v2) if "inputs.dev_on_pr" in references(s if c else "${{" + s + "}}", bare=c)]
         ghs = [push_github(), push_github("refs/heads/feat"), {**push_github(), "event_name": "workflow_dispatch"},
-               {**push_github(), "event_name": "merge_group"}, pr_github(False, "synchronize"), pr_github(False, "closed"), pr_github(True, "synchronize")]
+               {**push_github(), "event_name": "merge_group"}, pr_github(False, "synchronize"), pr_github(False, "closed"), pr_github(True, "synchronize"),
+               pr_github(False, "synchronize", actor="dependabot[bot]")]
         for src, cond in using:
             for g, pol, ph, disp in [(g, p, ph, d) for g in ghs for p in ("none", "pr") for ph in ("all", "verify") for d in ("", "dev")]:
                 vals = [condition(src, {"github": g, "inputs": {**v2_def, "dev_driver": "none", "dev_on_pr": on, "preview_policy": pol, "pipeline_phase": ph, "dispatch_target": disp}})
@@ -857,20 +870,21 @@ def check_repo(root="."):
         v2 = WF[V2]
         v2_def = input_defaults(v2)
         ev_map = {
-            ("push", "refs/heads/main", False, ""): push_github("refs/heads/main"),
-            ("push", "refs/heads/feat", False, ""): push_github("refs/heads/feat"),
-            ("workflow_dispatch", "refs/heads/main", False, ""): {**push_github("refs/heads/main"), "event_name": "workflow_dispatch"},
-            ("merge_group", "refs/heads/gh-readonly-queue/main/x", False, ""): {**push_github("refs/heads/gh-readonly-queue/main/x"), "event_name": "merge_group"},
-            ("pull_request", "refs/pull/7/merge", False, "synchronize"): pr_github(False, "synchronize"),
-            ("pull_request", "refs/pull/7/merge", False, "closed"): pr_github(False, "closed"),
-            ("pull_request", "refs/pull/7/merge", True, "synchronize"): pr_github(True, "synchronize"),
+            ("push", "refs/heads/main", False, "", "octocat"): push_github("refs/heads/main"),
+            ("push", "refs/heads/feat", False, "", "octocat"): push_github("refs/heads/feat"),
+            ("workflow_dispatch", "refs/heads/main", False, "", "octocat"): {**push_github("refs/heads/main"), "event_name": "workflow_dispatch"},
+            ("merge_group", "refs/heads/gh-readonly-queue/main/x", False, "", "octocat"): {**push_github("refs/heads/gh-readonly-queue/main/x"), "event_name": "merge_group"},
+            ("pull_request", "refs/pull/7/merge", False, "synchronize", "octocat"): pr_github(False, "synchronize"),
+            ("pull_request", "refs/pull/7/merge", False, "closed", "octocat"): pr_github(False, "closed"),
+            ("pull_request", "refs/pull/7/merge", True, "synchronize", "octocat"): pr_github(True, "synchronize"),
+            ("pull_request", "refs/pull/7/merge", False, "synchronize", "dependabot[bot]"): pr_github(False, "synchronize", actor="dependabot[bot]"),
         }
         cases, from_yaml = [], []
-        for (ev, ref, fork, act), gh in ev_map.items():
+        for (ev, ref, fork, act, actor), gh in ev_map.items():
             for drv in ("none", "worker", "native-preview"):
                 for on_pr, pol, d1, scope, disp in ((True, "pr", False, "", ""), (False, "pr", True, "shared", "dev"), (True, "none", True, "shared", "")):
                     ins = {"app_name": "app", "dev_driver": drv, "dev_on_pr": on_pr, "preview_policy": pol, "d1_migrations": d1, "d1_lock_scope": scope, "dispatch_target": disp}
-                    cases.append({"event": ev, "ref": ref, "inputs": ins, "runId": "99", "isFork": fork, "prNumber": "7" if ev == "pull_request" else "", "prAction": act})
+                    cases.append({"event": ev, "ref": ref, "inputs": ins, "runId": "99", "isFork": fork, "actor": actor, "prNumber": "7" if ev == "pull_request" else "", "prAction": act})
                     from_yaml.append(render(v2["concurrency"]["group"], {"github": gh, "inputs": {**v2_def, **ins}}))
         p = subprocess.run(["node", "--input-type=module", "-e", "const m = await import(process.env.MOD); const fs = await import('node:fs'); console.log(JSON.stringify(JSON.parse(fs.readFileSync(0,'utf8')).map((c)=>m.runLockGroup(c))));"],
                            input=json.dumps(cases), env={**os.environ, "MOD": "file://" + os.path.abspath(os.path.join(root, "actions/cf-preview/delivery.mjs"))}, capture_output=True, text=True)
@@ -891,6 +905,8 @@ def check_repo(root="."):
             fail(f"{V2}: Native Dev promotion and same-repo dev_on_pr PRs must serialize")
         if lock(pr_github(True), dev_driver="native-preview", dev_on_pr=True, preview_policy="pr") in (prod, ndev, prev7, lock({**pr_github(True), "run_id": "100"}, dev_driver="native-preview", dev_on_pr=True)):
             fail(f"{V2}: fork PR must isolate in a private per-run concurrency group")
+        if lock(pr_github(False, actor="dependabot[bot]"), dev_driver="native-preview", dev_on_pr=True, preview_policy="pr") in (prod, ndev, prev7, lock({**pr_github(False, actor="dependabot[bot]"), "run_id": "100"}, dev_driver="native-preview", dev_on_pr=True, preview_policy="pr")):
+            fail(f"{V2}: dependabot[bot] PR must isolate in a private per-run concurrency group")
         if prev7 != lock({**pr_github(False, number=7), "run_id": "100"}, dev_driver="none", dev_on_pr=False, preview_policy="pr") or len({prev7, lock(pr_github(False, number=8), dev_on_pr=False, preview_policy="pr"), ndev, prod}) != 4:
             fail(f"{V2}: Native Branch Preview must serialize per PR and isolate from other PRs/Dev/Prod")
         if len({prod, lock(push_github(), app_name="app_b")}) != 2 or len({ndev, lock(disp, app_name="app_b", dev_driver="native-preview", dispatch_target="dev")}) != 2:
