@@ -65,8 +65,8 @@ Managed open Issues SHALL use exactly one of status:backlog, status:planning, st
 - **AND** state SHALL be repaired only using verified evidence and authorized writes
 
 #### Scenario: A design is approved
-- **WHEN** a spec PR passes independent review and applicable checks and the owner records exact-SHA approval or an eligible delegated PM records a low-risk merge decision backed by separate authorized independent approval
-- **THEN** the open specification Issue SHALL move to status:spec-approved; only owner or eligible low-risk PM MAY merge
+- **WHEN** a spec PR passes independent review and applicable checks and the owner records exact-SHA approval
+- **THEN** the open specification Issue SHALL move to status:spec-approved; merge SHALL follow the owner's recorded decision
 - **AND** after authorized merge the scoped spec Issue closes natively; only a separate open delivery Issue with separately authorized implementation scope MAY move to status:ready
 - **AND** a documented authorized no-spec waiver SHALL exempt only the specification requirement; a delivery Issue MAY enter status:ready only with (approved merged spec OR authorized waiver) AND independently authorized implementation scope AND no blocker; neither path authorizes deployment
 
@@ -102,7 +102,7 @@ OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementa
 #### Scenario: A bot or routine non-normative PR is a classification exception
 - **WHEN** authorized triage records the classification exception and reason in GitHub
 - **THEN** spec and implementation labels MAY both be absent
-- **AND** formal Development relation, applicable checks/review and an authorized owner or eligible delegated low-risk PM merge decision SHALL still be required, and an exception SHALL NOT receive automated spec/implementation dispatch or automatic merge; PM SHALL reconcile the scoped Issue manually
+- **AND** formal Development relation, applicable checks/review and the owner's recorded merge decision SHALL still be required, and an exception SHALL NOT receive automated spec/implementation dispatch or automatic merge; PM SHALL reconcile the scoped Issue manually
 - **AND** Orchestrator SHALL NOT dispatch spec/implementation agents or automatically merge the PR
 - **AND** PM MAY manually move the scoped delivery Issue from planning or ready to review after verifying recorded exception, independently authorized scope, approved merged spec or authorized no-spec waiver, no blocker, non-draft PR, formal Development relation and current SHA; the exception satisfies classification evidence, with no implementation label or coding session required
 - **AND** applicable independent review, CI, acceptance, risk, exact-SHA approval and deliberate merge gates SHALL remain mandatory; changes or failures SHALL be handled manually by PM, without automatic coding dispatch; on unmerged closure revoke approval and return to planning or record blocked pending disposition; authorized exception merge SHALL follow scoped native closure
@@ -133,7 +133,7 @@ Specification PRs SHALL formally link to a scoped specification Issue, and imple
 
 ### Requirement: Native PR evidence determines readiness and completion
 
-Draft/ready state, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
+Draft/ready state, independent review records, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
 
 #### Scenario: A head SHA changes after review
 - **WHEN** a spec or implementation PR receives a new head commit or a relevant approval is revoked, target/scope changes or the PR returns to draft
@@ -162,7 +162,7 @@ Project Status SHALL project the Issue's canonical status and native state, usin
 
 #### Scenario: A built-in Project workflow writes to the Issue
 - **WHEN** a board has a built-in workflow that closes an Issue because its Project Status changed
-- **THEN** projection SHALL NOT be enabled on that board until the workflow is disabled or the owner records how it is reconciled
+- **THEN** projection SHALL NOT be enabled on that board until the workflow is disabled
 
 ### Requirement: Issue priority labels are the only priority source
 
@@ -171,7 +171,7 @@ Issue priority:P0–P3 labels SHALL be the sole canonical priority source (at mo
 #### Scenario: Project Priority is changed or an Issue has conflicting priority labels
 - **WHEN** a Project edit disagrees with the Issue priority or multiple priority labels exist
 - **THEN** the projector SHALL NOT modify Issue labels from Project edits
-- **AND** a verified single priority MAY be projected back to Project; ambiguity SHALL be reported for authorized Issue triage
+- **AND** the Issue label SHALL win without case-by-case confirmation, including clearing a Project value that has no label; multiple priority labels SHALL be reported for authorized Issue triage
 - **AND** priority edits SHALL NOT trigger execution
 
 ### Requirement: AI handoffs enforce role and approval boundaries
@@ -199,19 +199,33 @@ Only Owner, PM or a narrowly authorized state reconciler SHALL write verified ca
 - **AND** ordinary implementation review SHALL require non-draft implementation PR, native Development relation and current-SHA evidence; explicitly authorized classification exceptions SHALL use the manual PM-only path defined above
 - **AND** verification review SHALL require authorized verification scope and linked delivery evidence, not a coding session or separate PR
 
-### Requirement: Only the owner or an eligible PM merges
+### Requirement: Independent review is recorded by a different AI
 
-Only the owner or PM SHALL execute merge. PM SHALL do so only for demonstrably low-risk work under explicit bounded owner delegation, independent review, passing applicable checks and current exact-SHA approval without self-approval. Medium/high/unknown risk SHALL be owner-only. No CI/review/label event SHALL itself execute merge.
+Every governed PR SHALL have an independent review from a different AI engine and session than those that authored or implemented it. A separate GitHub account or native approving review SHALL NOT be required. The record SHALL be a PR comment or comment-type review. It SHALL be described as a process control that GitHub does not enforce.
+
+#### Scenario: A review is recorded
+- **WHEN** an independent AI finishes its review
+- **THEN** the record SHALL state the reviewer engine and session, the author engine and session, the exact head SHA, the conclusion and the evidence
+
+#### Scenario: A review record is not valid
+- **WHEN** a field is missing, the SHA is not the current head, or the reviewer is the authoring engine or session
+- **THEN** the review gate SHALL remain unmet
+- **AND** if no independent reviewer is available, the owner SHALL be asked and no review SHALL be claimed
+
+### Requirement: The owner decides every merge
+
+Every merge SHALL require a recorded owner decision naming the PR and exact head SHA, at every risk level. PM MAY execute a merge only for demonstrably low-risk work and only on that decision. Medium, high and unknown risk merges SHALL be executed by the owner. No other agent SHALL merge. No CI, review or label event SHALL itself execute merge.
 
 #### Scenario: A specification concerns authority
 - **WHEN** a spec PR concerns authentication, permissions or production authority
 - **THEN** it SHALL be high risk and only the owner SHALL merge it, even when it changes documentation only
 
-#### Scenario: A PM considers a merge
-- **WHEN** PM considers merging a PR
-- **THEN** PM SHALL verify actual diff/risk, scope, current SHA, target, formal Development relation, independent review, checks, blocker and delegation
-- **AND** PM SHALL NOT self-approve; delegated PM merge SHALL require separate authorized independent approval of the exact SHA even for a PM-authored docs PR; medium/high/unknown risk SHALL be referred to the owner
-- **AND** the merge SHALL be a deliberate owner or eligible PM action, not an event-triggered autonomous merge
+#### Scenario: A PM executes a merge
+- **WHEN** PM is asked to execute the owner's merge decision
+- **THEN** PM SHALL verify actual diff/risk, scope, current SHA, target, formal Development relation, independent review record, checks, blocker and the owner's decision
+- **AND** PM SHALL stop if any of these is missing or stale, or if the risk is not low
+- **AND** PM SHALL NOT decide a merge or count its own review of a change it authored
+- **AND** the merge SHALL be a deliberate action, not an event-triggered autonomous merge
 
 ### Requirement: Only the owner authorizes production changes
 
@@ -224,7 +238,7 @@ Owner alone SHALL authorize production changes. PM SHALL NOT authorize or execut
 
 #### Scenario: Native branch protection is unavailable
 - **WHEN** a GitHub Free private repository lacks enforceable rulesets or branch protection
-- **THEN** rollout SHALL use scoped credentials, a guarded owner/PM merge path, preflight checks and audit, without claiming native enforcement
+- **THEN** rollout SHALL use scoped credentials, a guarded merge path that requires the owner's recorded decision, preflight checks and audit, without claiming native enforcement
 - **AND** if isolation cannot be achieved, automated mutation SHALL be disabled or owner-mediated
 
 ### Requirement: Orchestrator is the single logical dispatch and session coordinator
@@ -255,7 +269,7 @@ Orchestrator SHALL NOT grant scope, approve, merge, deploy, write implementation
 #### Scenario: A PM session is dispatched automatically
 - **WHEN** Orchestrator launches a PM planning, specification or acceptance session
 - **THEN** that session SHALL NOT have a callable merge path
-- **AND** owner/eligible PM merge SHALL remain a separate deliberate guarded action
+- **AND** merge SHALL remain a separate deliberate guarded action on the owner's decision
 - **AND** PM retains governance decisions, Executor and coding workers record execution evidence, independent reviewers record reviews, and Dot only notifies
 
 ### Requirement: Event routing is authenticated, idempotent and bounded
@@ -320,6 +334,11 @@ Notified events and re-read state SHALL route by PR classification, current SHA 
 ### Requirement: Migration is additive, scoped and reversible
 
 Before changing live label or routing state, the migration SHALL audit existing consumers, ownership and historical usage, document a rollback, and obtain separate owner approval for a pilot and rollout. Archived repos SHALL be excluded. Legacy labels SHALL NOT be deleted until consumers have migrated.
+
+#### Scenario: Label definitions are applied
+- **WHEN** canonical label definitions are applied
+- **THEN** Terraform SHALL manage each label individually
+- **AND** labels that are not declared, including the owner's own labels, SHALL NOT be deleted or changed
 
 #### Scenario: A migration candidate is ambiguous
 - **WHEN** old labels conflict or acceptance evidence is incomplete
