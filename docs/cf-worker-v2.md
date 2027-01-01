@@ -28,7 +28,8 @@ Targets: `production`, `preview`, `dev`. Drivers: `worker` (production, or a rea
 | Event | Verify | Test | Delivery |
 | --- | --- | --- | --- |
 | feature push | yes | no | none |
-| same-repo PR (opened / synchronize / reopened) | yes, on the merge candidate | yes | `preview` (only with `preview_policy: pr`), after the CI Gate |
+| same-repo PR (opened / synchronize / reopened) | yes, on the merge candidate | yes | `preview` (only with `preview_policy: pr`) or `dev` (`dev_on_pr`), after the CI Gate |
+| `dependabot[bot]` PR (opened / synchronize / reopened) | yes, on the merge candidate | yes | never (GitHub Actions does not expose Actions repository/environment secrets to Dependabot-triggered `pull_request` runs; Migrate & Delivery are skipped while CI Gate passes) |
 | fork PR | only on the approved GitHub-hosted runner `ubuntu-24.04` (a constant, not an input) | same | never |
 | `merge_group` | yes | yes | none |
 | push to `main` | yes | no (ran pre-merge; protect `main` with the PR Gate) | `production` |

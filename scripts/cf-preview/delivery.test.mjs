@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  TARGETS, DRIVERS, assertDelivery, slotOf, engineTarget, environmentName, resolveDelivery, resolveSmokeMode, parseSmokeOverrides, planMigration,
+  TARGETS, DRIVERS, NO_SECRET_PR_ACTORS, isNoSecretPrActor, assertDelivery, slotOf, engineTarget, environmentName, resolveDelivery, resolveSmokeMode, parseSmokeOverrides, planMigration,
   canonicalOrigin, previewUrlFromSuffix, resolveCanonicalUrl, checkBuildEnvOrigins, foreignUrlsInBuildEnv, sameUrl,
   targetDescriptor, validateDescriptor, buildDescriptor, parseDescriptor, resolveMigrationUsed, parseD1Rows, pendingMigrations, classifyMigrationEntries, VERIFIED_NO_PENDING,
   isContentLevel, verificationOutcome, prodRollbackBlock, rollbackVerdict, restoreDescriptor, validateInit, runLockGroup,
@@ -39,26 +39,35 @@ test('routing: main push is Production (worker); nothing else is automatic', () 
   assert.deepEqual(R({ ref: 'refs/heads/main', previewPolicy: 'pr', ...DEVCFG }), PROD, 'enabled Preview / Dev never add a second target');
   assert.equal(R({ ref: 'refs/tags/v1' }), null);
 });
-test('routing: a same-repo PR gets ONE Preview only with preview_policy pr; fork, closed, none -> nothing', () => {
+test('routing: a same-repo PR gets ONE Preview only with preview_policy pr; fork, closed, dependabot[bot], none -> nothing', () => {
   const pr = (o) => resolveDelivery({ event: 'pull_request', ref: 'refs/pull/7/merge', previewPolicy: 'pr', ...o });
   assert.deepEqual(pr({ prAction: 'synchronize' }), PREV);
-  assert.deepEqual(pr({ prAction: 'opened' }), PREV);
+  assert.deepEqual(pr({ prAction: 'opened', actor: 'octocat' }), PREV);
   assert.equal(pr({ isFork: true }), null, 'fork PR never deploys');
+  assert.equal(pr({ actor: 'dependabot[bot]' }), null, 'dependabot[bot] PR has no Actions secrets and never deploys');
+  assert.equal(pr({ actor: 'Dependabot[bot]' }), null, 'actor check is case-insensitive like GitHub Actions');
   assert.equal(pr({ prAction: 'closed' }), null);
   assert.equal(pr({ previewPolicy: 'none' }), null);
+  assert.ok(NO_SECRET_PR_ACTORS.includes('dependabot[bot]'));
+  assert.equal(isNoSecretPrActor('dependabot[bot]'), true);
+  assert.equal(isNoSecretPrActor('octocat'), false);
 });
-test('routing: a same-repo PR of an app WITH a Dev delivers to the stable Dev by default (dev_on_pr on); fork, closed, opt-out, no Dev -> not Dev', () => {
+test('routing: a same-repo PR of an app WITH a Dev delivers to the stable Dev by default (dev_on_pr on); fork, dependabot[bot], closed, opt-out, no Dev -> not Dev', () => {
   const pr = (o) => resolveDelivery({ event: 'pull_request', ref: 'refs/pull/7/merge', prAction: 'synchronize', ...DEVCFG, ...o });
   assert.deepEqual(pr({}), DEV_N, 'ON by default: no flag needed');
-  assert.deepEqual(pr({ devOnPr: true }), DEV_N);
+  assert.deepEqual(pr({ devOnPr: true, actor: 'octocat' }), DEV_N);
   assert.deepEqual(pr({ prAction: 'opened' }), DEV_N);
   assert.deepEqual(pr({ prAction: 'reopened', devDriver: 'worker' }), DEV_W, 'the Dev driver is the configured one');
   assert.equal(pr({ isFork: true }), null, 'fork PR never deploys');
+  assert.equal(pr({ actor: 'dependabot[bot]' }), null, 'dependabot[bot] PR skips Dev delivery & migration');
+  assert.equal(pr({ actor: 'dependabot[bot]', devDriver: 'worker' }), null, 'dependabot[bot] PR skips Dev Worker delivery & migration');
+  assert.equal(pr({ actor: 'dependabot[bot]', previewPolicy: 'pr' }), null, 'dependabot[bot] PR skips both Dev and Preview');
   assert.equal(pr({ prAction: 'closed' }), null);
   assert.equal(pr({ devOnPr: false }), null, 'opt-out: a PR never reaches Dev');
   assert.equal(pr({ devDriver: 'none' }), null, 'no Dev (dev_driver none, e.g. the MCP apps): nothing to deliver, never an error');
   assert.equal(pr({ devDriver: 'none', approvedDevRef: '' }), null);
   assert.throws(() => pr({ dispatchTarget: 'dev' }), /only valid for a workflow_dispatch/, 'dispatch_target is still refused on a PR');
+  assert.throws(() => pr({ actor: 'dependabot[bot]', dispatchTarget: 'dev' }), /only valid for a workflow_dispatch/, 'dispatch_target is still refused on a dependabot[bot] PR');
 });
 test('routing: one target per run - where preview_policy is pr the Dev wins; opting out of dev_on_pr keeps the per-PR Preview', () => {
   const pr = (o) => resolveDelivery({ event: 'pull_request', ref: 'refs/pull/7/merge', prAction: 'synchronize', previewPolicy: 'pr', ...DEVCFG, ...o });
@@ -334,6 +343,9 @@ test('lock identity: runs that touch one resource serialize, everything else is 
   isPrivate('fork PR', (o) => preview({ isFork: true, ...o }));
   isPrivate('fork PR with dev_on_pr on', (o) => pr({ isFork: true, ...o }));
   isPrivate('fork PR of a Dev caller', (o) => onDev({ isFork: true, ...o }));
+  isPrivate('dependabot[bot] PR (preview)', (o) => preview({ actor: 'dependabot[bot]', ...o }));
+  isPrivate('dependabot[bot] PR (dev_on_pr)', (o) => onDev({ actor: 'dependabot[bot]', ...o }, D1));
+  isPrivate('dependabot[bot] PR (dev_on_pr + preview)', (o) => pr({ actor: 'dependabot[bot]', ...o }));
   isPrivate('PR without Preview or Dev', (o) => preview(o, { preview_policy: 'none' }));
   isPrivate('feature push', (o) => g({ ref: 'refs/heads/feat/x', ...o }));
   isPrivate('closed PR of a Dev caller', (o) => onDev({ prAction: 'closed', ...o }));
@@ -396,6 +408,7 @@ test('init: a dev_on_pr PR validates as a Dev delivery; the same PR without the 
   assert.throws(() => I(DEV_N, { ev, inputs: { preview_policy: 'none', dev_on_pr: 'false' } }), /delivery mismatch/, 'opted out: a Dev descriptor on a PR is a phantom delivery');
   assert.equal(I(DEV_N, { ev, inputs: { dev_on_pr: undefined } }).delivery.target, 'dev', 'default ON (flag absent), and the Dev wins over preview_policy pr');
   assert.throws(() => I(DEV_N, { ev: { ...ev, isFork: true }, inputs: { dev_on_pr: 'true', preview_policy: 'none' } }), /delivery mismatch/);
+  assert.throws(() => I(DEV_N, { ev: { ...ev, actor: 'dependabot[bot]' }, inputs: { dev_on_pr: 'true', preview_policy: 'none' } }), /delivery mismatch/);
   assert.throws(() => I(DEV_N, { ev: { ...ev, prAction: 'closed' }, inputs: { dev_on_pr: 'true', preview_policy: 'none' } }), /delivery mismatch/);
 });
 test('init: a Preview can never run a migration stage', () => {
@@ -406,6 +419,7 @@ test('init: a Preview can never run a migration stage', () => {
 test('init: no phantom delivery - the descriptor must be what THIS event plans', () => {
   assert.throws(() => I(PROD, { ev: { event: 'push', ref: 'refs/heads/feat/x' } }), /delivery mismatch/);
   assert.throws(() => I(PREV, { ev: { event: 'pull_request', ref: 'refs/pull/3/merge', isFork: true } }), /delivery mismatch/);
+  assert.throws(() => I(PREV, { ev: { event: 'pull_request', ref: 'refs/pull/3/merge', actor: 'dependabot[bot]' } }), /delivery mismatch/);
   assert.throws(() => I(PREV, { ev: { event: 'push', ref: 'refs/heads/main' } }), /delivery mismatch/);
   assert.throws(() => I(DEV_N, { ev: { event: 'workflow_dispatch', ref: 'refs/heads/feat/x' }, inputs: { dispatch_target: 'dev' } }), /not the approved_dev_ref/);
   assert.throws(() => I(DEV_W, { ev: { event: 'workflow_dispatch', ref: 'refs/heads/main' }, inputs: { dispatch_target: 'dev' } }), /delivery mismatch/, 'dev_driver native-preview cannot run as a Worker');

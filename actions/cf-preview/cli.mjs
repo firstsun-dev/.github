@@ -215,7 +215,7 @@ try {
       const i = JSON.parse(process.env.INPUTS_JSON ?? '{}');
       const str = (k) => (i[k] == null ? '' : String(i[k]));
       const bool = (k) => i[k] === true || i[k] === 'true';
-      const ev = { event: opt('event'), ref: opt('ref'), isFork: opt('fork') === 'true', prAction: opt('pr-action'), prNumber: opt('pr-number') };
+      const ev = { event: opt('event'), ref: opt('ref'), isFork: opt('fork') === 'true', actor: opt('actor'), prAction: opt('pr-action'), prNumber: opt('pr-number') };
       const repo = process.env.GITHUB_REPOSITORY ?? '';
       let descriptor = null;
       let effective = i; // the inputs every later job and the engine read (a Preview never migrates: d1_migrations is off for it)
@@ -299,7 +299,7 @@ try {
       const r = validateInit({
         inputs: JSON.parse(readFileSync(opt('inputs'), 'utf8')), target: e.ENGINE_TARGET, kind: e.ENGINE_KIND ?? '', stage: e.ENGINE_STAGE || 'all',
         d1Expect: e.ENGINE_D1_EXPECT ?? '', descriptor: e.ENGINE_DESCRIPTOR ?? '', callInputs: e.CALL_INPUTS_JSON ?? '', event: e.GITHUB_EVENT_NAME, ref: e.GITHUB_REF,
-        isFork: e.CFV2_IS_FORK === 'true', prAction: e.CFV2_PR_ACTION ?? '', previewSecrets: e.PREVIEW_SECRETS ?? '', smokeSecrets: e.CFV2_SMOKE_SECRETS ?? '',
+        isFork: e.CFV2_IS_FORK === 'true', actor: e.CFV2_ACTOR ?? '', prAction: e.CFV2_PR_ACTION ?? '', previewSecrets: e.PREVIEW_SECRETS ?? '', smokeSecrets: e.CFV2_SMOKE_SECRETS ?? '',
       });
       const dir = opt('state');
       const put = (name, text) => writeFileSync(resolve(dir, name), text, { mode: 0o600 });

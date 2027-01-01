@@ -192,6 +192,7 @@ runs:
         PREVIEW_SECRETS: ${{ inputs.target == 'preview' && inputs.preview_secrets || '' }}
         CFV2_SMOKE_SECRETS: ${{ inputs.smoke_env }}
         CFV2_IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        CFV2_ACTOR: ${{ github.actor }}
         CFV2_PR_ACTION: ${{ github.event.action }}
       run: '"$GITHUB_ACTION_PATH/../cf-preview/engine.sh" init'
     - name: Resolved smoke mode

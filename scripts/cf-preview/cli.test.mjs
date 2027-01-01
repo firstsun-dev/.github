@@ -44,6 +44,10 @@ test('plan: a same-repo PR plans the Preview, which never migrates (d1_migration
   assert.equal(JSON.parse(pr.inputs_json).d1_migrations, false);
   const fork = out2obj(planCli(['--event', 'pull_request', '--ref', 'refs/pull/4/merge', '--fork', 'true', '--pr-number', '4'], { INPUTS_JSON: JSON.stringify(inputs) }).stdout);
   assert.equal(fork.has_delivery, 'false');
+  const dep = out2obj(planCli(['--event', 'pull_request', '--ref', 'refs/pull/4/merge', '--actor', 'dependabot[bot]', '--pr-action', 'synchronize', '--pr-number', '4'], {
+    INPUTS_JSON: JSON.stringify({ ...inputs, dev_driver: 'native-preview', approved_dev_ref: 'refs/heads/main', dev_on_pr: true }),
+  }).stdout);
+  assert.deepEqual([dep.has_delivery, dep.has_migrations, dep.target, dep.descriptor, dep.group], ['false', 'false', '', '', 'cfv2-run-9']);
 });
 
 test('plan: an unservable request fails with the ORIGINAL error and leaves $GITHUB_OUTPUT untouched (piped like the workflow does)', () => {
@@ -121,6 +125,12 @@ test('add-mask for Preview secrets goes to stderr, not into any output file', ()
   assert.match(r.stderr, /::add-mask::s3cret/);
   for (const line of records(r.stdout)) assert.match(line, RECORD);
   assert.doesNotMatch(r.stdout, /s3cret/);
+  const dep = run(['init-checks', '--state', dir, '--inputs', inputsFile], {
+    ENGINE_TARGET: 'preview', ENGINE_KIND: 'native-branch', ENGINE_STAGE: 'publish', ENGINE_DESCRIPTOR: JSON.stringify(d), GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/3/merge', CFV2_ACTOR: 'dependabot[bot]',
+  });
+  assert.notEqual(dep.status, 0);
+  assert.match(dep.stderr, /delivery mismatch/);
+  assert.equal(dep.stdout, '');
 });
 
 // ---- migration-pending: real directory, real `wrangler d1 execute --json` shaped files (the precheck's file discovery must equal Wrangler's)
