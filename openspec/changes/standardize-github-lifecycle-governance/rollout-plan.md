@@ -83,7 +83,7 @@ Every stage also requires the previous stage's evidence in the rollout Issue and
   - Nothing was written to an unaccepted outside Issue or PR: a comparison with the snapshot shows no change to labels, Type, relation or Project values. If the pilot has none, verify this in the first Batch 2 repository that does, before its backfill is accepted.
   - At least one specification, one delivery, one exception and one verification Issue complete their lifecycle manually.
   - 100% of governed pilot PRs report the relation in both directions; a text-only PR is shown to be held.
-  - Retargeting a reviewed PR without a new commit invalidates its review, also after returning to the original base; a normal advance of the same base does not.
+  - Retargeting a reviewed PR without a new commit invalidates its review, also after returning to the original base; a normal advance of the same base does not. Rewriting the same base so that the recorded base SHA leaves its history raises the gate revision once and invalidates the review; test this on a disposable branch, never on a default branch.
   - The production check reports "not applicable" with a recorded reason, because the pilots have no production deployment.
   - A push after approval, a blocked Issue and an unmerged closure each give the specified result.
   - Every merge has an owner decision and an independent review record for the merged SHA.
@@ -92,12 +92,12 @@ Every stage also requires the previous stage's evidence in the rollout Issue and
 
 ### Stage 3 — Projection and shadow routing (pilot repositories only)
 - **Entry:** Stage 2 accepted; Auto-close issue disabled on the target board (D3); other built-in workflows and the date automation settled on the target board; signed Issue/PR label ingress approved; the audit design (#126) is approved as report-only (D11); reconciler identity cannot merge or deploy.
-- **Acceptance:** 14 consecutive days with no unexplained projection mismatch; a manual Project edit never changes an Issue; replayed, reordered, unsigned, unauthorized, fork and stale-SHA events all produce the expected shadow decision; only allowlisted signals notify; nothing is dispatched.
+- **Acceptance:** 14 consecutive days with no unexplained projection mismatch; a manual Project edit never changes an Issue; replayed, reordered, unsigned, unauthorized, fork and stale-SHA events all produce the expected shadow decision; replaying one review event yields one shadow dispatch decision; after a base rewrite the new gate revision yields exactly one more, also when that event is replayed; a normal base advance raises no revision and yields no new decision; only allowlisted signals notify; nothing is dispatched.
 - **Rollback:** disable projector and ingress; restore Project values from the snapshot.
 
 ### Stage 4 — Limited dispatch (pilot repositories only)
 - **Entry:** Stage 3 accepted; role credentials are isolated; duplicate-session suppression and pause are demonstrated; a kill switch is tested.
-- **Acceptance:** one session at most per eligible action; removing `blocked` alone starts nothing; the third failed correction stops; uncertain launch does not retry; no dispatched session can merge or deploy.
+- **Acceptance:** one session at most per eligible action, with the Stage 3 replay and base-rewrite cases repeated against real dispatch; removing `blocked` alone starts nothing; the third failed correction stops; uncertain launch does not retry; no dispatched session can merge or deploy.
 - **Rollback:** kill switch, reconcile running sessions, continue manually as in Stage 2. Never re-run completed actions.
 
 ### Stage 5 — Batches 1 to 5
@@ -141,7 +141,7 @@ The 14-day, 7-day and one-per-type figures are proposals the owner can change wh
 | D6 | Outside contributors' Issues and PRs in public repositories | Exempt until accepted for work; the rules apply on acceptance |
 | D7 | `status-page` and `Kavita` | Excluded from enrollment |
 | D8 | Merging specs about authentication, permissions or production authority | Owner only, even when the PR is docs-only; PM does not execute these merges |
-| D9 | New commit, draft change or retarget after review | The periodic audit finds PRs with no valid review for the current head SHA, base branch and gate revision. When urgent, PM removes and re-adds the label |
+| D9 | New commit, draft change, retarget or base rewrite after review | The periodic audit finds PRs with no valid review for the current head SHA, base branch and gate revision. When urgent, PM removes and re-adds the label |
 | D10 | Review results do not notify | The reviewing session reports to Orchestrator, and the audit covers reviews by people. PM hands off manually during the pilot |
 | D11 | What the audit (#126) may do | Report only during the pilot, at most daily at first. Passing findings to Orchestrator needs a later, separate approval |
 | D12 | Draft and exception PRs | Add `spec` or `implementation` only when the PR is ready. PM handles exceptions manually |

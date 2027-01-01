@@ -227,7 +227,7 @@ Every governed PR SHALL have an independent review by an AI from a different ven
 - **THEN** the record SHALL state the reviewer vendor, model and session, the same for the author, the exact head SHA, the base branch and base SHA, the gate/approval revision, the conclusion and the evidence
 
 #### Scenario: A review record is not valid
-- **WHEN** a field is missing, the head SHA, base branch or gate/approval revision is not current, or the reviewer comes from an authoring vendor, even with another model, tool or session
+- **WHEN** a field is missing, the head SHA, base branch or gate/approval revision is not current, the recorded base SHA is no longer in the base history, or the reviewer comes from an authoring vendor, even with another model, tool or session
 - **THEN** the review gate SHALL remain unmet
 
 #### Scenario: The PR moves to another base branch
@@ -237,8 +237,13 @@ Every governed PR SHALL have an independent review by an AI from a different ven
 
 #### Scenario: The same base branch moves forward
 - **WHEN** new commits land on the base branch while the head SHA and gate/approval revision stay the same
-- **THEN** the review record SHALL remain valid as long as the recorded base SHA is in the history of that branch
+- **THEN** the gate/approval revision SHALL NOT increase and the review record SHALL remain valid as long as the recorded base SHA is in the history of that branch
 - **AND** mergeability and required checks SHALL be confirmed against the current base before merge
+
+#### Scenario: The same base branch is rewritten
+- **WHEN** the recorded base SHA is no longer in the history of the base branch, while the branch name and head SHA stay the same
+- **THEN** the gate/approval revision SHALL increase once, the current base SHA SHALL be recorded with it, and the earlier review record, owner approval and merge decision SHALL be invalid
+- **AND** the new revision SHALL permit one new review handoff for the same head SHA through the normal gates
 
 #### Scenario: No other vendor is available
 - **WHEN** quota, availability or failover leaves no reviewer from a different vendor
@@ -312,7 +317,14 @@ The event ingress SHALL authenticate events by verifying a webhook signature or 
 #### Scenario: Multiple label events or duplicate deliveries arrive
 - **WHEN** multiple labels are changed or deliveries replay/out of order
 - **THEN** Orchestrator SHALL reconcile the final verified state and execute at most one equivalent eligible handoff per work item + scope revision + head SHA (where applicable) + action kind + applicable gate/approval revision
-- **AND** verified material gate changes or approval dismissal MAY create a new gate/approval revision permitting required same-SHA re-review; duplicate deliveries SHALL NOT create a new revision or reset correction budget; transient or untrusted events SHALL NOT authorize dispatch
+- **AND** each verified gate change listed in design.md, including a base-history rewrite or approval dismissal, SHALL create one new gate/approval revision permitting required same-SHA re-review; duplicate deliveries SHALL NOT create a new revision or reset correction budget; transient or untrusted events SHALL NOT authorize dispatch
+
+#### Scenario: A review event is replayed before and after a base rewrite
+- **WHEN** the same review event is delivered again with an unchanged key
+- **THEN** no second review SHALL be dispatched
+- **WHEN** a base rewrite has created a new gate/approval revision and a review handoff is eligible
+- **THEN** exactly one review SHALL be dispatched for the new key
+- **AND** replaying that event, or observing the same rewrite again, SHALL NOT raise the revision or dispatch another review
 
 ### Requirement: Agent notification uses an allowlist
 
