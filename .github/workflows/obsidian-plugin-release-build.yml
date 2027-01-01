@@ -32,16 +32,16 @@ jobs:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
       TAG: ${{ github.event.release.tag_name }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           ref: ${{ github.event.release.tag_name }}
           persist-credentials: false
 
       # pnpm is installed before setup-node so `cache: pnpm` can find it. The
       # version comes from the consumer's `packageManager` field (exact pin).
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v6.1.1
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ inputs.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
@@ -69,13 +69,13 @@ jobs:
           [ -f styles.css ] && sha256sum styles.css || true
 
       - name: Attest main.js
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: main.js
 
       - name: Attest styles.css
         if: hashFiles('styles.css') != ''
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@v4.2.2
         with:
           subject-path: styles.css
 
@@ -103,5 +103,7 @@ jobs:
           fi
 
       - name: Annotate build summary
+        env:
+          PLUGIN_ID: ${{ inputs.plugin-id }}
         run: |
-          echo "::notice title=Obsidian Plugin Release::${{ inputs.plugin-id }} ${TAG} built from exact tag, attested, and uploaded"
+          echo "::notice title=Obsidian Plugin Release::${PLUGIN_ID} ${TAG} built from exact tag, attested, and uploaded"

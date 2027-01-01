@@ -51,8 +51,10 @@ jobs:
       ATLAS_VERSION: v1.3.0
       # Service hostname on the job network (job container + service share a user-defined network).
       DATABASE_URL: postgres://postgres:test@postgres:5432/test?sslmode=disable
+      MIGRATIONS_PATH: ${{ inputs.migrations-path }}
+      ATLAS_CONFIG: ${{ inputs.atlas-config }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
 
       - name: Install Atlas CLI
         run: |
@@ -62,21 +64,21 @@ jobs:
       - name: Validate migration directory
         run: |
           atlas migrate validate \
-            --dir "file://${{ inputs.migrations-path }}" \
-            --config "file://${{ inputs.atlas-config }}"
+            --dir "file://${MIGRATIONS_PATH}" \
+            --config "file://${ATLAS_CONFIG}"
 
       - name: Apply migrations to ephemeral database
         run: |
           atlas migrate apply \
-            --dir "file://${{ inputs.migrations-path }}" \
-            --config "file://${{ inputs.atlas-config }}" \
+            --dir "file://${MIGRATIONS_PATH}" \
+            --config "file://${ATLAS_CONFIG}" \
             --url "$DATABASE_URL"
 
       - name: Verify clean migration state
         run: |
           STATUS=$(atlas migrate status \
-            --dir "file://${{ inputs.migrations-path }}" \
-            --config "file://${{ inputs.atlas-config }}" \
+            --dir "file://${MIGRATIONS_PATH}" \
+            --config "file://${ATLAS_CONFIG}" \
             --url "$DATABASE_URL")
           echo "$STATUS"
           if ! echo "$STATUS" | grep -q "Migration Status: OK"; then

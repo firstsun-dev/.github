@@ -72,7 +72,7 @@ jobs:
       GC_ONLY_PREVIEWS: ${{ inputs.only_previews }}
       GC_REPORT_PATH: ${{ github.workspace }}/preview-gc-report.json
     steps:
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6.5.0
         if: inputs.enabled
         with:
           node-version: 24
@@ -91,7 +91,7 @@ jobs:
         if: always() && inputs.enabled
         # Best effort: the full report is already in the Job Summary; an artifact quota error must not fail the GC job.
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: preview-gc-report
           path: preview-gc-report.json

@@ -139,7 +139,7 @@ jobs:
     runs-on: ${{ needs.plan.outputs.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
       - uses: $/actions/cf-ci-check
         with:
           title: Verify ${{ matrix.task.id }}
@@ -165,7 +165,7 @@ jobs:
     runs-on: ${{ needs.plan.outputs.runner }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
       - uses: $/actions/cf-ci-check
         with:
           title: Test ${{ matrix.task.id }}
@@ -193,7 +193,7 @@ jobs:
     env:
       E2E_ENV: ${{ inputs.test_e2e_env }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
       - uses: $/actions/cf-tools
       - name: Import E2E env
         run: node "$TOOLS_DIR/parse-env.mjs" E2E_ENV "$GITHUB_ENV"
@@ -223,7 +223,7 @@ jobs:
         run: bash -c "$CMD"
       # Failure-only evidence with short retention; never a delivery dependency.
       - name: Upload E2E report (failure only)
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         if: failure()
         continue-on-error: true
         with:

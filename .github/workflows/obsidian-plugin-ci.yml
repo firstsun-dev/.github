@@ -21,8 +21,8 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: dorny/paths-filter@v4
+      - uses: actions/checkout@v6.1.0
+      - uses: dorny/paths-filter@v4.0.3
         id: filter
         with:
           filters: |
@@ -45,12 +45,12 @@ jobs:
     if: needs.filter.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
       # pnpm is installed before setup-node so `cache: pnpm` can find it. The
       # version comes from the consumer's `packageManager` field (exact pin).
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v6.1.1
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ inputs.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
@@ -75,12 +75,12 @@ jobs:
         node-version: [22, 24]
       fail-fast: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
       # pnpm is installed before setup-node so `cache: pnpm` can find it. The
       # version comes from the consumer's `packageManager` field (exact pin).
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v6.1.1
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ matrix.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
@@ -100,7 +100,7 @@ jobs:
           if [ "$PM" = pnpm ]; then pnpm run test --coverage; else npm run test -- --coverage; fi
       - name: Upload coverage
         if: matrix.node-version == inputs.node-version
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage-report
           path: coverage/
@@ -113,12 +113,12 @@ jobs:
     needs: [filter]
     if: needs.filter.outputs.code == 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
       # pnpm is installed before setup-node so `cache: pnpm` can find it. The
       # version comes from the consumer's `packageManager` field (exact pin).
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v6.1.1
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ inputs.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
@@ -133,28 +133,32 @@ jobs:
           fi
       - run: $PM run build
       - name: Create plugin package
+        env:
+          PLUGIN_ID: ${{ inputs.plugin-id }}
         run: |
           VERSION=$(node -p "require('./manifest.json').version")
           BRANCH_NAME=${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}
           BRANCH_NAME_SAFE=$(echo "$BRANCH_NAME" | sed 's/[^a-zA-Z0-9._-]/-/g')
-          ZIP_NAME="${{ inputs.plugin-id }}-${VERSION}-${BRANCH_NAME_SAFE}.zip"
+          ZIP_NAME="${PLUGIN_ID}-${VERSION}-${BRANCH_NAME_SAFE}.zip"
           zip -j "$ZIP_NAME" main.js manifest.json styles.css || zip -j "$ZIP_NAME" main.js manifest.json
-          echo "ZIP_NAME=$ZIP_NAME" >> $GITHUB_ENV
-          echo "PLUGIN_VERSION=$VERSION" >> $GITHUB_ENV
-      - uses: actions/upload-artifact@v7
+          echo "ZIP_NAME=$ZIP_NAME" >> "$GITHUB_ENV"
+          echo "PLUGIN_VERSION=$VERSION" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: plugin-build-artifact-${{ github.sha }}
           path: ${{ env.ZIP_NAME }}
           retention-days: 7
       - name: Annotate build summary
+        env:
+          PLUGIN_ID: ${{ inputs.plugin-id }}
         run: |
-          echo "::notice title=Obsidian Plugin Build::${{ inputs.plugin-id }} v${{ env.PLUGIN_VERSION }} built (${{ env.ZIP_NAME }})"
+          echo "::notice title=Obsidian Plugin Build::${PLUGIN_ID} v${PLUGIN_VERSION} built (${ZIP_NAME})"
           {
             echo "### Obsidian Plugin Build"
             echo ""
-            echo "- Plugin: \`${{ inputs.plugin-id }}\`"
-            echo "- Version: \`${{ env.PLUGIN_VERSION }}\`"
-            echo "- Artifact: \`${{ env.ZIP_NAME }}\`"
+            echo "- Plugin: \`${PLUGIN_ID}\`"
+            echo "- Version: \`${PLUGIN_VERSION}\`"
+            echo "- Artifact: \`${ZIP_NAME}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # Finalizes release metadata only: version bump (manifest.json/versions.json),
@@ -175,15 +179,15 @@ jobs:
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
       # pnpm is installed before setup-node so `cache: pnpm` can find it. The
       # version comes from the consumer's `packageManager` field (exact pin).
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@v6.1.1
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v6.5.0
         with:
           node-version: ${{ inputs.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}

@@ -32,10 +32,10 @@ jobs:
     env:
       SITE_URL: ${{ inputs.site_url }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6.1.0
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v6.5.0
         with:
           node-version: '24'
 
@@ -70,18 +70,19 @@ jobs:
               return 1
             fi
 
-            echo "$response" | STRATEGY="$strategy" node "${{ inputs.report_script }}"
+            echo "$response" | STRATEGY="$strategy" node "$REPORT_SCRIPT"
           }
 
           psi_fetch mobile
           psi_fetch desktop
         env:
           PSI_API_KEY: ${{ secrets.PSI_API_KEY }}
+          REPORT_SCRIPT: ${{ inputs.report_script }}
 
       - name: Upload speed insights report
         if: failure()
         continue-on-error: true
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: speedinsights-report
           path: |
