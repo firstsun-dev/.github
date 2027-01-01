@@ -26,7 +26,6 @@ workflows:
     '.github/workflows/_cf-worker-v2.yml':
         - 'actions/checkout@v7'
         - 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'
-        - 'actions/setup-node@v6'
         - 'actions/setup-node@v7'
         - 'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
     '.github/workflows/_detect-changes.yml':
@@ -90,11 +89,6 @@ dependencies:
         repo_id: 197814629
     'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38':
         ref: 'v6.5.0'
-        commit: 'sha1-249970729cb0ef3589644e2896645e5dc5ba9c38'
-        owner_id: 44036562
-        repo_id: 189476904
-    'actions/setup-node@v6':
-        ref: 'v6'
         commit: 'sha1-249970729cb0ef3589644e2896645e5dc5ba9c38'
         owner_id: 44036562
         repo_id: 189476904
