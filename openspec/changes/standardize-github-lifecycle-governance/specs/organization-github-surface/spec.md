@@ -153,7 +153,7 @@ Draft/ready state, independent review records, required checks, mergeability, de
 
 ### Requirement: Project is a derived view
 
-Project Status SHALL project the Issue's canonical status and native state, using the mapping in design.md; blocked SHALL NOT change the projected stage. Project edits SHALL NOT write back to Issue labels, close or reopen Issues, or authorize agent actions. Conflicting built-in Project workflows SHALL be inventoried and reconciled or disabled before projection is enabled.
+Project Status SHALL project the Issue's canonical status and native state, using the mapping in design.md; blocked SHALL NOT change the projected stage. Project edits SHALL NOT write back to Issue labels, except in the one-time priority migration, and SHALL NOT close or reopen Issues, or authorize agent actions. Conflicting built-in Project workflows SHALL be inventoried and reconciled or disabled before projection is enabled.
 
 #### Scenario: An open issue is shown as Done
 - **WHEN** a Project status conflicts with native Issue state and the canonical label
@@ -166,13 +166,27 @@ Project Status SHALL project the Issue's canonical status and native state, usin
 
 ### Requirement: Issue priority labels are the only priority source
 
-Issue priority:P0–P3 labels SHALL be the sole canonical priority source (at most one; none means untriaged). When enabled, Project Priority SHALL be projected one-way from the verified Issue label. P0–P2 map directly; P3 and unassigned clear the field until a separately authorized P3 option is available. Mismatches, ambiguous priority and unavailable access SHALL be reported without guessing.
+Issue priority:P0–P3 labels SHALL be the sole canonical priority source (at most one; none means untriaged). When enabled, Project Priority SHALL be projected one-way from the verified Issue label. P0–P2 map directly; after migration the field SHALL be empty for an Issue without a label, and for P3 until a separately authorized P3 option is available. Mismatches, ambiguous priority and unavailable access SHALL be reported without guessing.
 
 #### Scenario: Project Priority is changed or an Issue has conflicting priority labels
 - **WHEN** a Project edit disagrees with the Issue priority or multiple priority labels exist
 - **THEN** the projector SHALL NOT modify Issue labels from Project edits
-- **AND** the Issue label SHALL win without case-by-case confirmation, including clearing a Project value that has no label; multiple priority labels SHALL be reported for authorized Issue triage
+- **AND** the Issue label SHALL win without case-by-case confirmation; multiple priority labels SHALL be reported for authorized Issue triage
 - **AND** priority edits SHALL NOT trigger execution
+
+### Requirement: Existing priorities are migrated once
+
+Before projection starts in a repository, an authorized one-time migration SHALL settle the priority of its open Issues. An existing Issue label SHALL win. An Issue without a priority label SHALL receive the label matching its Project Priority. The migration SHALL NOT clear a Project value and SHALL NOT become a continuing Project-to-Issue sync.
+
+#### Scenario: Only the Project has a priority
+- **WHEN** an open Issue has no priority label and its boards give one value that has a matching label
+- **THEN** that label SHALL be added once and recorded
+- **AND** the label SHALL be the only source afterwards
+
+#### Scenario: The priority cannot be determined
+- **WHEN** boards disagree, the Project value has no matching label, or the Issue has several priority labels
+- **THEN** the owner SHALL decide
+- **AND** until then the Issue SHALL NOT be projected and its Project value SHALL NOT be changed
 
 ### Requirement: AI handoffs enforce role and approval boundaries
 
@@ -199,18 +213,22 @@ Only Owner, PM or a narrowly authorized state reconciler SHALL write verified ca
 - **AND** ordinary implementation review SHALL require non-draft implementation PR, native Development relation and current-SHA evidence; explicitly authorized classification exceptions SHALL use the manual PM-only path defined above
 - **AND** verification review SHALL require authorized verification scope and linked delivery evidence, not a coding session or separate PR
 
-### Requirement: Independent review is recorded by a different AI
+### Requirement: Independent review comes from a different AI vendor
 
-Every governed PR SHALL have an independent review from a different AI engine and session than those that authored or implemented it. A separate GitHub account or native approving review SHALL NOT be required. The record SHALL be a PR comment or comment-type review. It SHALL be described as a process control that GitHub does not enforce.
+Every governed PR SHALL have an independent review by an AI from a different vendor than every AI that authored or implemented it. Orchestrator SHALL select and assign the reviewer. A separate GitHub account or native approving review SHALL NOT be required. The record SHALL be a PR comment or comment-type review. It SHALL be described as a process control that GitHub does not enforce.
 
 #### Scenario: A review is recorded
 - **WHEN** an independent AI finishes its review
-- **THEN** the record SHALL state the reviewer engine and session, the author engine and session, the exact head SHA, the conclusion and the evidence
+- **THEN** the record SHALL state the reviewer vendor, model and session, the same for the author, the exact head SHA, the conclusion and the evidence
 
 #### Scenario: A review record is not valid
-- **WHEN** a field is missing, the SHA is not the current head, or the reviewer is the authoring engine or session
+- **WHEN** a field is missing, the SHA is not the current head, or the reviewer comes from an authoring vendor, even with another model, tool or session
 - **THEN** the review gate SHALL remain unmet
-- **AND** if no independent reviewer is available, the owner SHALL be asked and no review SHALL be claimed
+
+#### Scenario: No other vendor is available
+- **WHEN** quota, availability or failover leaves no reviewer from a different vendor
+- **THEN** Orchestrator SHALL stop the review handoff and notify the owner
+- **AND** it SHALL NOT fall back to an authoring vendor or claim a review
 
 ### Requirement: The owner decides every merge
 
@@ -243,7 +261,7 @@ Owner alone SHALL authorize production changes. PM SHALL NOT authorize or execut
 
 ### Requirement: Orchestrator is the single logical dispatch and session coordinator
 
-The Orchestrator SHALL be the only dispatcher of automated sessions. It SHALL receive authenticated eligible requests from the event ingress, PM/Owner and periodic reconciliation, re-read authoritative GitHub evidence, validate eligibility, then choose a configured authorized role/engine with available capability and quota. The event ingress SHALL NOT independently dispatch.
+The Orchestrator SHALL be the only dispatcher of automated sessions. It SHALL receive authenticated eligible requests from the event ingress, PM/Owner and, once separately approved, the periodic audit, re-read authoritative GitHub evidence, validate eligibility, then choose a configured authorized role/engine with available capability and quota. The event ingress SHALL NOT independently dispatch.
 
 #### Scenario: A handoff is eligible
 - **WHEN** a verified planning, specification, delivery, review or verification handoff is requested
@@ -292,7 +310,7 @@ Adding a label SHALL notify an Agent only for status:planning, status:ready or b
 #### Scenario: A PR is opened and later classified
 - **WHEN** a PR is opened or marked ready without an allowlisted label being added
 - **THEN** no Agent SHALL be notified
-- **AND** adding spec or implementation SHALL notify for review, subject to draft state, classification and the other review gates
+- **AND** spec or implementation SHALL be added only when the PR is ready for review, and adding it SHALL notify for review, subject to draft state, classification and the other review gates
 
 #### Scenario: A CI run completes
 - **WHEN** a run completes successfully, is cancelled or is skipped
@@ -302,12 +320,28 @@ Adding a label SHALL notify an Agent only for status:planning, status:ready or b
 #### Scenario: A PR has merged
 - **WHEN** the merge leads to a deployment in an environment named production, heaven-production or <app>/prod
 - **THEN** the production deployment SHALL be checked read-only
+- **AND** the check SHALL confirm that the deployed commit contains the merge, not only that a deployment succeeded
+- **AND** a failure SHALL notify the owner without automatic redeployment or rollback
 - **AND** preview and dev environments SHALL be ignored
 
 #### Scenario: An ignored event changed relevant state
 - **WHEN** a dispatch is considered after events that did not notify
 - **THEN** Orchestrator SHALL re-read current Issue, PR, label, SHA, review and check state before dispatch
 - **AND** stale or invalidated approval SHALL be treated as such even though no notification was sent
+
+### Requirement: A periodic audit covers events that do not notify
+
+A periodic read-only audit SHALL detect missed events and state changes that do not notify, including a PR whose current SHA has no valid review. During the pilot it SHALL only report and SHALL run at most daily. Passing findings to Orchestrator SHALL require separate owner approval and SHALL use the normal gates.
+
+#### Scenario: A commit is pushed after review
+- **WHEN** a labeled PR receives a new commit after its review
+- **THEN** the audit SHALL report that the current SHA has no valid review
+- **AND** PM MAY remove and re-add spec or implementation to request review sooner
+
+#### Scenario: A review requests changes
+- **WHEN** an assigned reviewer finishes with changes requested
+- **THEN** the reviewing session SHALL report the result to Orchestrator, and during the pilot PM SHALL hand off manually
+- **AND** the audit SHALL cover reviews submitted by people
 
 ### Requirement: Automated correction is limited to three rounds
 
