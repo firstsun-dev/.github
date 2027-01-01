@@ -26,7 +26,7 @@ The repository SHALL provide structured issue forms for bugs, enhancements, feat
 
 ### Requirement: Pull requests use one organization engineering checklist
 
-The shared PR template SHALL prompt for concise description, change type, engineering-standard checks, acceptance evidence and related issues. Governed PRs SHALL distinguish spec-only from implementation changes, allow explicitly authorized classification exceptions for bot or routine non-normative work, and use native draft/review/check state. Every governed PR SHALL have a verified formal GitHub Development relation to an appropriately scoped Issue. Text references alone SHALL NOT satisfy that requirement.
+The shared PR template SHALL prompt for concise description, change type, engineering-standard checks, acceptance evidence and related issues. Governed PRs SHALL distinguish spec-only from implementation changes, allow explicitly authorized classification exceptions, and use native draft/review/check state. Every governed PR SHALL have a verified formal GitHub Development relation to an appropriately scoped Issue.
 
 #### Scenario: A pull request is opened using the shared template
 - **WHEN** the template is applied
@@ -36,9 +36,18 @@ The shared PR template SHALL prompt for concise description, change type, engine
 
 ## ADDED Requirements
 
+### Requirement: Governance applies only to enrolled repositories
+
+A repository SHALL be enrolled only by a recorded owner decision for its pilot or rollout batch. In this specification a managed Issue is an open Issue, and a governed PR is an open PR, in an enrolled repository. Archived repositories SHALL NOT be enrolled. Before enrollment these rules SHALL NOT block, relabel or dispatch work in that repository.
+
+#### Scenario: A repository has not been enrolled
+- **WHEN** an Issue or PR event comes from a repository without a recorded enrollment decision
+- **THEN** no status, priority, classification or dispatch action SHALL be performed
+- **AND** read-only inventory remains allowed
+
 ### Requirement: Managed open Issues use one canonical status label
 
-Managed open issues SHALL use exactly one of status:backlog, status:planning, status:spec-review, status:spec-approved, status:ready, status:implementing, status:review or status:approved. Work kind (specification, delivery, verification or non-dispatch tracking) SHALL be explicitly recorded on the Issue and verified against an authorized decision, not inferred from title/status or untrusted text. Only delivery Issues SHALL enter status:ready and qualify for coding dispatch. Verification Issues SHALL use planning → review → closed. The blocked label, priority and optional area/risk labels SHALL be orthogonal. blocked SHALL preserve the existing lifecycle status and suppress automated handoffs. Closed Issue state/reason is terminal and no status:done is required. PRs SHALL NOT maintain competing status labels.
+Managed open Issues SHALL use exactly one of status:backlog, status:planning, status:spec-review, status:spec-approved, status:ready, status:implementing, status:review or status:approved. Closed Issue state/reason is terminal and no status:done is required. PRs SHALL NOT maintain competing status labels.
 
 #### Scenario: An issue has two statuses or no canonical status
 - **WHEN** reconciliation detects inconsistent or missing status on a managed open issue
@@ -51,6 +60,23 @@ Managed open issues SHALL use exactly one of status:backlog, status:planning, st
 - **AND** after authorized merge the scoped spec Issue closes natively; only a separate open delivery Issue with separately authorized implementation scope MAY move to status:ready
 - **AND** a documented authorized no-spec waiver SHALL exempt only the specification requirement; a delivery Issue MAY enter status:ready only with (approved merged spec OR authorized waiver) AND independently authorized implementation scope AND no blocker; neither path authorizes deployment
 
+### Requirement: Work kind is recorded and limits the lifecycle
+
+Work kind (specification, delivery, verification or non-dispatch tracking) SHALL be explicitly recorded on the Issue and verified against an authorized decision, not inferred from title, status or untrusted text. Only delivery Issues SHALL enter status:ready and qualify for coding dispatch.
+
+#### Scenario: A verification or tracking Issue progresses
+- **WHEN** a verification Issue has been selected from backlog
+- **THEN** it SHALL use planning → review → closed
+- **AND** a tracking Issue SHALL use only backlog and planning until closure, and SHALL close only when Owner or PM records that its tracked scope is resolved
+
+#### Scenario: Work kind is missing or conflicting
+- **WHEN** work kind is absent, conflicting or not backed by an authorized decision
+- **THEN** dispatch SHALL be suppressed and the Issue reported for triage
+
+### Requirement: Blocked is orthogonal to lifecycle status
+
+The blocked label, priority and optional area/risk labels SHALL be orthogonal to status. blocked SHALL preserve the existing lifecycle status and suppress automated handoffs. Only Owner, PM or the authorized state reconciler SHALL add or remove blocked.
+
 #### Scenario: Work is blocked or reopened
 - **WHEN** authorization, dependencies, quota or evidence prevents progress
 - **THEN** blocked SHALL be applied alongside the existing status:* label, with the reason and resolution criteria recorded
@@ -59,28 +85,41 @@ Managed open issues SHALL use exactly one of status:backlog, status:planning, st
 - **WHEN** a closed issue is reopened
 - **THEN** it defaults to backlog unless evidence supports another authorized stage
 
-### Requirement: Native PR evidence determines readiness and completion
+### Requirement: Governed PRs have one classification or a recorded exception
 
-OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementation/delivery PRs SHALL classify as implementation. The two labels SHALL be mutually exclusive. Bot, routine maintenance and non-normative documentation PRs MAY omit both only after authorized triage records an exception and reason. Exceptions SHALL retain formal Development links, applicable review/checks and an authorized owner or eligible delegated low-risk PM merge decision, and SHALL NOT receive automated spec/implementation dispatch or automatic merge. Draft/ready, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. Specification PRs SHALL formally link to a scoped specification Issue, and implementation PRs SHALL formally link to scoped delivery Issues. If merging can close the linked Issue before broader acceptance, the broader work SHALL be tracked separately; the native Development relation SHALL NOT be removed as a workaround. A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
+OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementation/delivery PRs SHALL classify as implementation. The two labels SHALL be mutually exclusive. Bot, routine maintenance and non-normative documentation PRs MAY omit both only after authorized triage records an exception and reason.
 
 #### Scenario: A bot or routine non-normative PR is a classification exception
 - **WHEN** authorized triage records the classification exception and reason in GitHub
 - **THEN** spec and implementation labels MAY both be absent
-- **AND** formal Development relation, applicable checks/review and an authorized owner or eligible delegated low-risk PM merge decision SHALL still be required; PM SHALL reconcile the scoped Issue manually
+- **AND** formal Development relation, applicable checks/review and an authorized owner or eligible delegated low-risk PM merge decision SHALL still be required, and an exception SHALL NOT receive automated spec/implementation dispatch or automatic merge; PM SHALL reconcile the scoped Issue manually
 - **AND** Orchestrator SHALL NOT dispatch spec/implementation agents or automatically merge the PR
 - **AND** PM MAY manually move the scoped delivery Issue from planning or ready to review after verifying recorded exception, independently authorized scope, approved merged spec or authorized no-spec waiver, no blocker, non-draft PR, formal Development relation and current SHA; the exception satisfies classification evidence, with no implementation label or coding session required
 - **AND** applicable independent review, CI, acceptance, risk, exact-SHA approval and deliberate merge gates SHALL remain mandatory; changes or failures SHALL be handled manually by PM, without automatic coding dispatch; on unmerged closure revoke approval and return to planning or record blocked pending disposition; authorized exception merge SHALL follow scoped native closure
+
+### Requirement: Governed PRs have a verified native Development relation
+
+Specification PRs SHALL formally link to a scoped specification Issue, and implementation PRs SHALL formally link to scoped delivery Issues. The gate SHALL be the relation GitHub itself reports, not the text or tool used to create it. If merging can close the linked Issue before broader acceptance, the broader work SHALL be tracked separately; the relation SHALL NOT be removed as a workaround.
 
 #### Scenario: A PR lacks a formal Development relation
 - **WHEN** a governed PR has only a body reference, branch naming convention, or timeline cross-reference, or lacks a verified native Issue relationship
 - **THEN** the workflow SHALL block readiness/dispatch/merge and require the native Development relation
 - **AND** it SHALL verify the association in both directions via GitHub UI or API after opening the PR
 
+#### Scenario: A closing keyword created the relation
+- **WHEN** a closing keyword in the PR description has caused GitHub to report the Issue in closingIssuesReferences and the PR in closedByPullRequestsReferences
+- **THEN** the relation SHALL be accepted as formal
+- **AND** keyword text that GitHub does not report as a relation, including on a PR whose base is not the default branch, SHALL be treated as missing
+
 #### Scenario: Scope requires separate specification and delivery PRs
 - **WHEN** an independently merged PR can automatically close its linked Issue before broader work is accepted
 - **THEN** each PR SHALL retain its formal Development relation to an appropriately scoped Issue
 - **AND** wider implementation, deployment or acceptance SHALL remain tracked in a separate open Issue
 - **AND** the workflow SHALL NOT detach a Development relation as an alternative to appropriate scope
+
+### Requirement: Native PR evidence determines readiness and completion
+
+Draft/ready state, review decisions, required checks, mergeability, deployment evidence and latest SHA SHALL determine the next transition. A merged implementation SHALL NOT be treated as fully accepted when outstanding criteria remain.
 
 #### Scenario: A head SHA changes after review
 - **WHEN** a spec or implementation PR receives a new head commit or a relevant approval is revoked, target/scope changes or the PR returns to draft
@@ -100,12 +139,20 @@ OpenSpec/normative specification PRs SHALL classify as spec; ordinary implementa
 
 ### Requirement: Project is a derived view
 
-Project Status SHALL project the Issue's canonical status and native state, using the mapping in design.md; blocked SHALL NOT change the projected stage. Issue priority:P0–P3 labels SHALL be the sole canonical priority source (at most one; none means untriaged). When enabled, Project Priority SHALL be projected one-way from the verified Issue label. P0–P2 map directly; P3 and unassigned clear the field until a separately authorized P3 option is available. Project edits SHALL NOT write back to Issue labels or authorize agent actions; conflicting built-in Project workflows SHALL be inventoried and reconciled or disabled before enabling projection; mismatches, ambiguous priority and unavailable access SHALL be reported without guessing.
+Project Status SHALL project the Issue's canonical status and native state, using the mapping in design.md; blocked SHALL NOT change the projected stage. Project edits SHALL NOT write back to Issue labels, close or reopen Issues, or authorize agent actions. Conflicting built-in Project workflows SHALL be inventoried and reconciled or disabled before projection is enabled.
 
 #### Scenario: An open issue is shown as Done
 - **WHEN** a Project status conflicts with native Issue state and the canonical label
 - **THEN** the projector SHALL derive the correct status or report missing evidence
 - **AND** it SHALL NOT close the issue merely because the Project shows Done
+
+#### Scenario: A built-in Project workflow writes to the Issue
+- **WHEN** a board has a built-in workflow that closes an Issue because its Project Status changed
+- **THEN** projection SHALL NOT be enabled on that board until the workflow is disabled or the owner records how it is reconciled
+
+### Requirement: Issue priority labels are the only priority source
+
+Issue priority:P0–P3 labels SHALL be the sole canonical priority source (at most one; none means untriaged). When enabled, Project Priority SHALL be projected one-way from the verified Issue label. P0–P2 map directly; P3 and unassigned clear the field until a separately authorized P3 option is available. Mismatches, ambiguous priority and unavailable access SHALL be reported without guessing.
 
 #### Scenario: Project Priority is changed or an Issue has conflicting priority labels
 - **WHEN** a Project edit disagrees with the Issue priority or multiple priority labels exist
@@ -115,7 +162,7 @@ Project Status SHALL project the Issue's canonical status and native state, usin
 
 ### Requirement: AI handoffs enforce role and approval boundaries
 
-A GitHub event SHALL trigger only a verified eligible action. PM SHALL own planning, Issue and docs-only spec PR writes, risk assessment and acceptance evidence/status; PM SHALL NOT write implementation code or authorize or execute production changes. Engineering Executor and coding workers SHALL implement approved scope and write execution evidence but SHALL NOT merge or write canonical Issue status or blocked. Only Owner/PM or a narrowly authorized state reconciler SHALL write verified canonical transitions; the reconciler SHALL NOT originate approval. Orchestrator SHALL coordinate dispatch and sessions without canonical status/priority/blocked/Project writes, approval, code changes, merge or deployment. Independent reviewers SHALL NOT approve their own changes. Only the owner or PM SHALL execute merge; PM SHALL do so only for demonstrably low-risk work under explicit bounded owner delegation, independent review, passing applicable checks and current exact-SHA approval without self-approval. Medium/high/unknown risk SHALL be owner-only. Owner alone SHALL authorize production changes; notifications and labels SHALL NOT grant authority. No CI/review/label event SHALL itself execute merge.
+A GitHub event SHALL trigger only a verified eligible action. Notifications and labels SHALL NOT grant authority. Independent reviewers SHALL NOT approve their own changes. Each role SHALL act only within the following requirements.
 
 #### Scenario: Initial planning and coding dispatch precede PR creation
 - **WHEN** authorized planning begins
@@ -123,22 +170,34 @@ A GitHub event SHALL trigger only a verified eligible action. PM SHALL own plann
 - **AND** authorized delivery SHALL require a verified delivery work kind, scoped open Issue, independently approved implementation scope, approved merged spec or authorized no-spec waiver, no blocker and Development branch before code writes, not a pre-existing PR
 - **AND** once a PR exists, formal bidirectional relation, classification and current SHA SHALL be verified before PR-specific review/merge handoff
 
+#### Scenario: A label requests execution without approval
+- **WHEN** status:ready, status:spec-approved or status:approved is added without verified scope/approval or by an unauthorized actor
+- **THEN** Orchestrator SHALL NOT dispatch or merge
+- **AND** it SHALL report the discrepancy and request verified blocker reconciliation where needed
+
+### Requirement: Canonical state has restricted writers
+
+Only Owner, PM or a narrowly authorized state reconciler SHALL write verified canonical transitions; the reconciler SHALL NOT originate approval. Engineering Executor and coding workers SHALL implement approved scope and write execution evidence but SHALL NOT merge or write canonical Issue status or blocked. PM SHALL own planning, Issue and docs-only spec PR writes, risk assessment and acceptance evidence/status, and SHALL NOT write implementation code.
+
 #### Scenario: Canonical transitions use phase-specific evidence
 - **WHEN** Owner, PM or state reconciler writes a canonical transition
 - **THEN** delivery implementing SHALL require authorized active session and linked Development branch, not a pre-existing PR
 - **AND** ordinary implementation review SHALL require non-draft implementation PR, native Development relation and current-SHA evidence; explicitly authorized classification exceptions SHALL use the manual PM-only path defined above
 - **AND** verification review SHALL require authorized verification scope and linked delivery evidence, not a coding session or separate PR
 
-#### Scenario: A label requests execution without approval
-- **WHEN** status:ready, status:spec-approved or status:approved is added without verified scope/approval or by an unauthorized actor
-- **THEN** Orchestrator SHALL NOT dispatch or merge
-- **AND** it SHALL record a safe blocker or report the discrepancy
+### Requirement: Only the owner or an eligible PM merges
+
+Only the owner or PM SHALL execute merge. PM SHALL do so only for demonstrably low-risk work under explicit bounded owner delegation, independent review, passing applicable checks and current exact-SHA approval without self-approval. Medium/high/unknown risk SHALL be owner-only. No CI/review/label event SHALL itself execute merge.
 
 #### Scenario: A PM considers a merge
 - **WHEN** PM considers merging a PR
 - **THEN** PM SHALL verify actual diff/risk, scope, current SHA, target, formal Development relation, independent review, checks, blocker and delegation
 - **AND** PM SHALL NOT self-approve; delegated PM merge SHALL require separate authorized independent approval of the exact SHA even for a PM-authored docs PR; medium/high/unknown risk SHALL be referred to the owner
 - **AND** the merge SHALL be a deliberate owner or eligible PM action, not an event-triggered autonomous merge
+
+### Requirement: Only the owner authorizes production changes
+
+Owner alone SHALL authorize production changes. PM SHALL NOT authorize or execute production changes. Where native protection is unavailable, compensating controls SHALL be documented as such and SHALL NOT be described as native enforcement.
 
 #### Scenario: A privileged action or merge with deployment side effects is requested
 - **WHEN** a proposed action would deploy, apply, expose resources or touch secrets, including a merge that necessarily triggers production deployment
@@ -152,11 +211,12 @@ A GitHub event SHALL trigger only a verified eligible action. PM SHALL own plann
 
 ### Requirement: Orchestrator is the single logical dispatch and session coordinator
 
-The Orchestrator SHALL receive authenticated eligible requests from the event ingress, PM/Owner and periodic reconciliation; re-read authoritative GitHub evidence, validate work kind, scope, role, status, blocker, action and relevant SHA/branch/gate, then choose a configured authorized role/engine with available capability and quota. The event ingress SHALL NOT independently dispatch. PM retains governance decisions and writes Issue/spec/acceptance evidence; Executor and coding workers implement and record evidence; independent reviewers record reviews; Dot only notifies. Orchestrator SHALL NOT grant scope, approve, merge, deploy, write implementation code, mutate canonical Issue/Project status or use privileged merge/production credentials. A separately scoped reconciler MAY write verified derived state, never originate authority. Automatically dispatched PM sessions SHALL NOT have a callable merge path; owner/eligible PM merge is a separate deliberate guarded action. Provider/session observations SHALL remain operational metadata and SHALL NOT replace GitHub as the canonical task store.
+The Orchestrator SHALL be the only dispatcher of automated sessions. It SHALL receive authenticated eligible requests from the event ingress, PM/Owner and periodic reconciliation, re-read authoritative GitHub evidence, validate eligibility, then choose a configured authorized role/engine with available capability and quota. The event ingress SHALL NOT independently dispatch.
 
 #### Scenario: A handoff is eligible
 - **WHEN** a verified planning, specification, delivery, review or verification handoff is requested
-- **THEN** Orchestrator SHALL route it to the correct role with bounded scope and isolated role credentials after validating authorization, current evidence, engine eligibility, quota and absence of duplicate active execution
+- **THEN** Orchestrator SHALL validate work kind, scope, role, status, blocker, action and relevant SHA/branch/gate against current GitHub state
+- **AND** Orchestrator SHALL route it to the correct role with bounded scope and isolated role credentials after validating authorization, current evidence, engine eligibility, quota and absence of duplicate active execution
 - **AND** no provider, notification, quota availability or session result SHALL itself authorize a GitHub transition, merge or deployment
 
 #### Scenario: An engine is unavailable or a session fails
@@ -170,19 +230,41 @@ The Orchestrator SHALL receive authenticated eligible requests from the event in
 - **THEN** Orchestrator SHALL suppress new dispatch, request safe checkpoint/pause for blocked execution where supported and record minimal operational evidence via an authorized writer; PM or state reconciler SHALL verify status changes
 - **AND** manual recovery SHALL use the same authorization, idempotency and active-session checks; no second autonomous dispatcher or extra canonical status database
 
+### Requirement: Orchestrator holds no governance authority
+
+Orchestrator SHALL NOT grant scope, approve, merge, deploy, write implementation code, write canonical Issue status, priority, blocked or Project fields, or use privileged merge/production credentials. A separately scoped reconciler MAY write verified derived state, never originate authority. Provider/session observations SHALL remain operational metadata and SHALL NOT replace GitHub as the canonical task store.
+
+#### Scenario: A PM session is dispatched automatically
+- **WHEN** Orchestrator launches a PM planning, specification or acceptance session
+- **THEN** that session SHALL NOT have a callable merge path
+- **AND** owner/eligible PM merge SHALL remain a separate deliberate guarded action
+- **AND** PM retains governance decisions, Executor and coding workers record execution evidence, independent reviewers record reviews, and Dot only notifies
+
 ### Requirement: Event routing is authenticated, idempotent and bounded
 
-The event ingress SHALL authenticate events and allowlist sources; Orchestrator SHALL validate actor/eligibility, re-read current GitHub state, serialize actions per work item and deduplicate deliveries/equivalent actions. GitHub SHALL remain the authoritative task store; no separate status database SHALL be required. Notifications SHALL be sanitized. Only launched automated correction rounds SHALL count toward the maximum of three per approved work cycle across events and SHAs. Initial review, post-correction verification including final review after the third correction, duplicate events and read-only reconciliation SHALL NOT consume this budget. If third correction fails verification, automation SHALL set blocked and wait for Owner decision; a fourth correction SHALL require explicit approval of a new cycle. New SHA or approval/gate revision SHALL NOT reset budget. Events SHALL route by PR classification, current SHA and authorized phase: PM handles spec corrections, Executor handles scoped implementation corrections, approved exceptions are manually triaged by PM, and unknown/conflicting classifications SHALL NOT dispatch.
+The event ingress SHALL authenticate events by verifying a webhook signature or equivalent and allowlist sources; Orchestrator SHALL validate actor/eligibility, re-read current GitHub state, serialize actions per work item and deduplicate deliveries/equivalent actions. GitHub SHALL remain the authoritative task store; no separate status database SHALL be required. Notifications SHALL be sanitized.
 
 #### Scenario: Multiple label events or duplicate deliveries arrive
 - **WHEN** multiple labels are changed or deliveries replay/out of order
 - **THEN** Orchestrator SHALL reconcile the final verified state and execute at most one equivalent eligible handoff per work item + scope revision + head SHA (where applicable) + action kind + applicable gate/approval revision
 - **AND** verified material gate changes or approval dismissal MAY create a new gate/approval revision permitting required same-SHA re-review; duplicate deliveries SHALL NOT create a new revision or reset correction budget; transient or untrusted events SHALL NOT authorize dispatch
 
+### Requirement: Automated correction is limited to three rounds
+
+Only launched automated correction rounds SHALL count toward the maximum of three per approved work cycle across events and SHAs. New SHA or approval/gate revision SHALL NOT reset the budget. A fourth correction SHALL require explicit owner approval of a new cycle.
+
+#### Scenario: An activity does not launch a correction
+- **WHEN** initial review, post-correction verification (including final review after the third correction), a duplicate event or read-only reconciliation occurs
+- **THEN** it SHALL NOT consume the correction budget
+
 #### Scenario: Review or transport fails repeatedly
 - **WHEN** the third correction fails verification, an execution outcome remains uncertain, or no authorized safe transport/provider fallback remains after eligibility and isolation checks
 - **THEN** automation SHALL pause, report/request verified blocker reconciliation and request Owner decision; a single provider failure with confirmed no launch or safe termination and a verified eligible fallback SHALL NOT alone force global stop
 - **AND** read-only reconciliation SHALL detect missed events without duplicate actions
+
+### Requirement: PR events route by classification, SHA and phase
+
+Events SHALL route by PR classification, current SHA and authorized phase. PM SHALL handle spec corrections, Executor SHALL handle scoped implementation corrections, approved exceptions SHALL be manually triaged by PM, and unknown/conflicting classifications SHALL NOT dispatch.
 
 #### Scenario: CI or review events arrive for different PR types
 - **WHEN** a current, actionable failure or review change is verified

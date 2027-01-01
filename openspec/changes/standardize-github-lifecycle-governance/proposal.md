@@ -23,9 +23,11 @@ This repository owns the policy, shared templates and label vocabulary. A later 
 ## Compatibility and gates
 
 1. Approve this specification PR, formally Development-linked to #117. #117 tracks approval of the governance specification; a separate implementation/rollout Issue will track later approved work.
-2. Read-only audit of all enabled repos, existing labels/usage, Issue Type support, Projects, templates, workflow filters and external automations; identify exact owners and rollback.
+2. Read-only audit of all non-archived repos, existing labels/usage, Issue Type support, Projects, templates, workflow filters and external automations; identify exact owners and rollback.
 3. Obtain separate rollout authorization, create canonical definitions additively, test a bounded pilot in shadow mode, then migrate only unambiguous items.
 4. Enable dispatch after actor authorization, replay/deduplication by action and gate revision, verified delivery work kind and independent scope authorization even for no-spec work, stage-specific gates, stale-SHA, scoped closure/recovery, risk assessment and safety tests pass. GitHub Free private repos lack native branch protection/rulesets; use credential separation, guarded merge paths and audit, explicitly documenting residual enforcement limitations. Do not delete legacy labels until all consumers are migrated and rollback verified.
 5. Record acceptance evidence in the implementation/rollout Issue(s) created after approval; close each only when its defined scope is delivered.
+
+The proposed repository order, pilot, entry and acceptance criteria, rollback and required authorizations are in [rollout-plan.md](./rollout-plan.md); that plan does not authorize execution.
 
 Archived repositories are excluded. No claim that this proposed contract is already implemented.
