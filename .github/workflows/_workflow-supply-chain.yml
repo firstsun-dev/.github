@@ -1,0 +1,131 @@
+name: Workflow Supply Chain Check
+
+# ---------------------------------------------------------------------------
+# Organization-wide reusable workflow enforcing Firstsun Dev's GitHub Actions
+# supply-chain standard:
+#   1. Lockfile Validation — official `github/gh-actions-lock` (`--verify`)
+#      against `.github/workflows/actions.lock`
+#   2. Policy Check — External Actions use major version tags `^v[0-9]+$`
+#      (no minor/patch tags, bare SHAs, or floating branches unless explicitly
+#      allowlisted), Reusable Workflows use 40-char full SHAs
+#   3. Security Audit — `zizmor` across workflows, composite actions, and
+#      Dependabot config with native `actions.lock` awareness
+#
+# Compatible with self-hosted `linux` runners (default) and `ubuntu-latest`.
+# Fork pull requests automatically run on GitHub-hosted `ubuntu-24.04`.
+# See docs/actions-supply-chain.md for caller integration and Dependabot templates.
+# ---------------------------------------------------------------------------
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: 'Runner label (default: linux; fork PRs automatically fall back to ubuntu-24.04)'
+        required: false
+        type: string
+        default: linux
+      lockfile_args:
+        description: 'Arguments passed to gh-actions-lock (e.g. "--verify", "--verify --fail-on-warning", or "--verify-local")'
+        required: false
+        type: string
+        default: --verify
+      policy_check_actions:
+        description: 'Also enforce supply-chain policy on composite actions under actions/ and .github/actions/'
+        required: false
+        type: boolean
+        default: true
+      policy_allow_non_major:
+        description: 'Optional opt-in allowlist (newline- or comma-separated exact owner/repo[/subpath]) for upstream actions that publish no major tag'
+        required: false
+        type: string
+        default: ''
+      zizmor_inputs:
+        description: 'Whitespace-separated paths passed to zizmor (default: ".")'
+        required: false
+        type: string
+        default: '.'
+      zizmor_collect:
+        description: 'Input kinds collected by zizmor (default: "workflows,actions,dependabot")'
+        required: false
+        type: string
+        default: workflows,actions,dependabot
+      zizmor_persona:
+        description: 'zizmor auditing persona: regular | pedantic | auditor'
+        required: false
+        type: string
+        default: regular
+      zizmor_min_severity:
+        description: 'Minimum zizmor severity to fail on: informational | low | medium | high'
+        required: false
+        type: string
+        default: medium
+      zizmor_min_confidence:
+        description: 'Optional minimum zizmor confidence: low | medium | high'
+        required: false
+        type: string
+        default: ''
+      zizmor_online_audits:
+        description: 'Enable zizmor online audits (archived-uses, known-vulnerable-actions, impostor-commit, etc.)'
+        required: false
+        type: boolean
+        default: true
+      zizmor_config:
+        description: 'Optional path to a custom zizmor config file (defaults to repo .github/zizmor.yml if present, else org default)'
+        required: false
+        type: string
+        default: ''
+    secrets:
+      LOCKFILE_TOKEN:
+        description: 'Optional token with read access to private/internal action repositories (defaults to github.token)'
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  supply-chain:
+    name: Supply Chain
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-24.04' || inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        id: checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Verify actions.lock (gh-actions-lock)
+        id: lockfile
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: github/gh-actions-lock@verify/v0.5.1
+        with:
+          token: ${{ secrets.LOCKFILE_TOKEN || github.token }}
+          args: ${{ inputs.lockfile_args }}
+
+      - name: Validate supply-chain policy
+        id: policy
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
+        uses: $/actions/supply-chain-policy
+        with:
+          check_actions: ${{ inputs.policy_check_actions }}
+          allow_non_major: ${{ inputs.policy_allow_non_major }}
+          zizmor_config: ${{ inputs.zizmor_config }}
+
+      - name: Security audit (zizmor)
+        id: zizmor
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && (inputs.zizmor_config == '' || steps.policy.outputs.zizmor_config_path != '') }}
+        uses: zizmorcore/zizmor-action@v0.10.0
+        with:
+          inputs: ${{ inputs.zizmor_inputs }}
+          collect: ${{ inputs.zizmor_collect }}
+          persona: ${{ inputs.zizmor_persona }}
+          min-severity: ${{ inputs.zizmor_min_severity }}
+          min-confidence: ${{ inputs.zizmor_min_confidence }}
+          online-audits: ${{ inputs.zizmor_online_audits }}
+          config: ${{ steps.policy.outputs.zizmor_config_path }}
+          token: ${{ secrets.LOCKFILE_TOKEN || github.token }}
+          advanced-security: false
+          annotations: true
+          fail-on-no-inputs: true

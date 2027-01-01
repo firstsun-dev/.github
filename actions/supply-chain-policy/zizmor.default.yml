@@ -1,0 +1,18 @@
+# Firstsun Dev organization-wide default zizmor configuration.
+#
+# Notes on GitHub Actions supply-chain policy compatibility:
+# - zizmor v1.32+ natively honors `.github/workflows/actions.lock` for the
+#   `unpinned-uses` audit on workflows: external actions using version tags and
+#   covered by `actions.lock` will NOT trigger false positives.
+# - `unpinned-uses` remains ENABLED so zizmor still enforces 40-char full SHA
+#   pinning on:
+#     1. Remote reusable workflow calls (`jobs.<id>.uses`), which are not yet
+#        covered by `actions.lock` (github/gh-actions-lock#179).
+#     2. Standalone composite action definitions (`action.yml`), which are not
+#        yet covered by `actions.lock` (github/gh-actions-lock#183).
+# - `dependabot-cooldown` enforces at least a 7-day cooldown in Dependabot
+#   configurations to mitigate opportunistic supply-chain compromises.
+rules:
+  dependabot-cooldown:
+    config:
+      days: 7

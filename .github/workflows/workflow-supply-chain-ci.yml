@@ -1,0 +1,45 @@
+name: Workflow Supply Chain CI
+
+# Dogfoods `_workflow-supply-chain.yml` against this repository itself (lockfile
+# validation, supply-chain policy, and zizmor audit) and runs the supply-chain
+# unit & contract tests on every pull request and push to main.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: workflow-supply-chain-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  supply-chain:
+    name: Supply Chain Audit
+    uses: $/.github/workflows/_workflow-supply-chain.yml
+    with:
+      runner: ubuntu-latest
+      # Explicit opt-in only for upstream actions that publish no major tag:
+      # - github/gh-actions-lock (uses verify/vX.Y.Z tags only)
+      # - zizmorcore/zizmor-action (pre-1.0 v0.X.Y tags only)
+      policy_allow_non_major: |
+        github/gh-actions-lock
+        zizmorcore/zizmor-action
+
+  policy-tests:
+    name: Supply Chain Policy Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: pip install --quiet pyyaml==6.0.2
+      - name: Install actionlint
+        run: bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/v1.7.12/scripts/download-actionlint.bash) 1.7.12 "$RUNNER_TEMP" && echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: scripts/supply-chain/test.sh

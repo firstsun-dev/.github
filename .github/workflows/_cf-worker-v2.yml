@@ -488,8 +488,9 @@ jobs:
           IS_FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           PR_ACTION: ${{ github.event.action }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          APP_PATH: ${{ inputs.app_path }}
         run: |
-          node "$TOOLS_DIR/cli.mjs" plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --phase "$PHASE" --run-id "$GITHUB_RUN_ID" --fork "$IS_FORK" --pr-action "$PR_ACTION" --pr-number "$PR_NUMBER" --app-dir "$GITHUB_WORKSPACE/${{ inputs.app_path }}" | tee -a "$GITHUB_OUTPUT"
+          node "$TOOLS_DIR/cli.mjs" plan --event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --phase "$PHASE" --run-id "$GITHUB_RUN_ID" --fork "$IS_FORK" --pr-action "$PR_ACTION" --pr-number "$PR_NUMBER" --app-dir "$GITHUB_WORKSPACE/$APP_PATH" | tee -a "$GITHUB_OUTPUT"
       # The canonical URL, resolved BEFORE the build (a Preview's comes from the host Worker's Cloudflare-reported suffix; read-only). Build and Publish both
       # require the artifact and the published URL to equal it.
       - id: url

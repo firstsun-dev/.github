@@ -103,5 +103,7 @@ jobs:
           fi
 
       - name: Annotate build summary
+        env:
+          PLUGIN_ID: ${{ inputs.plugin-id }}
         run: |
-          echo "::notice title=Obsidian Plugin Release::${{ inputs.plugin-id }} ${TAG} built from exact tag, attested, and uploaded"
+          echo "::notice title=Obsidian Plugin Release::${PLUGIN_ID} ${TAG} built from exact tag, attested, and uploaded"

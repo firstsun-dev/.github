@@ -70,13 +70,14 @@ jobs:
               return 1
             fi
 
-            echo "$response" | STRATEGY="$strategy" node "${{ inputs.report_script }}"
+            echo "$response" | STRATEGY="$strategy" node "$REPORT_SCRIPT"
           }
 
           psi_fetch mobile
           psi_fetch desktop
         env:
           PSI_API_KEY: ${{ secrets.PSI_API_KEY }}
+          REPORT_SCRIPT: ${{ inputs.report_script }}
 
       - name: Upload speed insights report
         if: failure()

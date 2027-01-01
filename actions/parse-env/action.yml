@@ -7,9 +7,11 @@ inputs:
 runs:
   using: composite
   steps:
-    - run: |
+    - env:
+        VARS: ${{ inputs.vars }}
+      run: | # zizmor: ignore[github-env] -- intentional: action parses caller-supplied KEY=VALUE lines into GITHUB_ENV
         while IFS= read -r line; do
           [[ -z "$line" || "$line" == \#* ]] && continue
-          echo "$line" >> $GITHUB_ENV
-        done <<< "${{ inputs.vars }}"
+          echo "$line" >> "$GITHUB_ENV"
+        done <<< "$VARS"
       shell: bash
