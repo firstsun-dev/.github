@@ -8,7 +8,10 @@ echo "== Supply-chain unit & contract tests =="
 env PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/supply-chain -p 'test_*.py' -v
 
 echo "== Repository policy check =="
-python3 actions/supply-chain-policy/check_policy.py --root .
+python3 actions/supply-chain-policy/check_policy.py \
+  --root . \
+  --allow-non-major github/gh-actions-lock \
+  --allow-non-major zizmorcore/zizmor-action
 
 echo "== Shellcheck scripts & composite action =="
 if command -v shellcheck >/dev/null 2>&1; then

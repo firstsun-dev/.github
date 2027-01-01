@@ -37,7 +37,7 @@ jobs:
     env:
       ATLAS_VERSION: v1.3.0
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
 
       - name: Install Atlas CLI
         run: |

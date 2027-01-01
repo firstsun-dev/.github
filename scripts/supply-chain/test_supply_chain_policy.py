@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -26,6 +25,7 @@ VALID_SHA_2 = "249970729cb0ef3589644e2896645e5dc5ba9c38"
 WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "_workflow-supply-chain.yml"
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "workflow-supply-chain-ci.yml"
 ACTION_PATH = REPO_ROOT / "actions" / "supply-chain-policy" / "action.yml"
+REPO_ALLOW_NON_MAJOR = ("github/gh-actions-lock", "zizmorcore/zizmor-action")
 
 
 def _write(root: Path, rel: str, content: str) -> Path:
@@ -48,7 +48,7 @@ class PolicyCheckerTests(unittest.TestCase):
     def _check(self, root: Path, **kwargs):
         return check_policy.check_repository(root, **kwargs)
 
-    def test_valid_workflows_and_composite_action_pass(self) -> None:
+    def test_valid_major_tags_reusable_sha_and_composite_action_pass(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write(
@@ -83,7 +83,7 @@ jobs:
   run:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
 """,
             )
             _write(
@@ -99,10 +99,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6.1.0
-      - uses: github/gh-actions-lock@verify/v0.5.1
-      - uses: pypa/gh-action-pypi-publish@release/v1
-      - uses: zizmorcore/zizmor-action@v0.10.0-rc1
+      - uses: actions/checkout@v6
+      - uses: actions/upload-artifact@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: firstsun-dev/.github/actions/setup-rclone@v2
       - uses: $/actions/local-tool
       - uses: ./actions/helper
       - uses: docker://alpine:3.21
@@ -118,6 +118,121 @@ jobs:
             self.assertEqual(violations, [])
             self.assertEqual(stats["workflows_checked"], 2)
             self.assertEqual(stats["actions_checked"], 2)
+
+    def test_rejects_minor_and_patch_tags_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                ".github/workflows/ci.yml",
+                """name: CI
+on: [push]
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6.1.0
+      - uses: docker/setup-qemu-action@v4.4.0
+      - uses: actions/setup-node@v6.5
+      - uses: github/gh-actions-lock@verify/v0.5.1
+      - uses: zizmorcore/zizmor-action@v0.10.0
+""",
+            )
+            _write(root, ".github/workflows/actions.lock", _minimal_lock([".github/workflows/ci.yml"]))
+            violations, _ = self._check(root)
+            self.assertEqual(
+                [v.rule for v in violations],
+                ["external-action-major-tag"] * 5,
+            )
+
+    def test_opt_in_allowlist_permits_only_listed_actions_with_version_tags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                ".github/workflows/ci.yml",
+                """name: CI
+on: [push]
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: github/gh-actions-lock@verify/v0.5.1
+      - uses: zizmorcore/zizmor-action@v0.10.0
+""",
+            )
+            _write(root, ".github/workflows/actions.lock", _minimal_lock([".github/workflows/ci.yml"]))
+
+            # Strict by default: fails without allowlist
+            violations_default, _ = self._check(root)
+            self.assertEqual(
+                [v.rule for v in violations_default],
+                ["external-action-major-tag", "external-action-major-tag"],
+            )
+
+            # Explicit allowlist permits exact listed upstream actions
+            violations_allowed, _ = self._check(
+                root, allow_non_major=["github/gh-actions-lock", "zizmorcore/zizmor-action"]
+            )
+            self.assertEqual(violations_allowed, [])
+
+    def test_allowlisted_action_still_rejects_sha_floating_and_non_version_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                ".github/workflows/ci.yml",
+                f"""name: CI
+on: [push]
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: zizmorcore/zizmor-action@{VALID_SHA}
+      - uses: zizmorcore/zizmor-action@main
+      - uses: zizmorcore/zizmor-action@custom-branch
+      - uses: actions/checkout@v6.1.0
+""",
+            )
+            _write(root, ".github/workflows/actions.lock", _minimal_lock([".github/workflows/ci.yml"]))
+            violations, _ = self._check(root, allow_non_major=["zizmorcore/zizmor-action"])
+            self.assertEqual(
+                [v.rule for v in violations],
+                [
+                    "external-action-bare-sha",
+                    "external-action-floating-ref",
+                    "external-action-version-tag",
+                    "external-action-major-tag",
+                ],
+            )
+
+    def test_allowlist_rejects_wildcards_fail_closed(self) -> None:
+        for bad in ("*", "actions/*", "github/gh-actions-lock@v0.5.1", "invalid"):
+            with self.assertRaises(ValueError):
+                check_policy.parse_allowlist([bad])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(
+                root,
+                ".github/workflows/ci.yml",
+                "name: CI\non: [push]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v6\n",
+            )
+            _write(root, ".github/workflows/actions.lock", _minimal_lock([".github/workflows/ci.yml"]))
+            p = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "actions/supply-chain-policy/check_policy.py"),
+                    "--root",
+                    str(root),
+                    "--allow-non-major",
+                    "actions/*",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(p.returncode, 2)
 
     def test_rejects_external_action_bare_sha(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -167,7 +282,7 @@ jobs:
                     "external-action-floating-ref",
                     "external-action-floating-ref",
                     "external-action-floating-ref",
-                    "external-action-version-tag",
+                    "external-action-major-tag",
                 ],
             )
 
@@ -218,7 +333,7 @@ jobs:
   a:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
 """,
             )
             violations, _ = self._check(root)
@@ -227,6 +342,10 @@ jobs:
             _write(root, ".github/workflows/actions.lock", _minimal_lock([]))
             violations, _ = self._check(root)
             self.assertEqual([v.rule for v in violations], ["lockfile-workflow-missing"])
+
+            _write(root, ".github/workflows/actions.lock", "workflows: {}\n")
+            violations, _ = self._check(root)
+            self.assertEqual([v.rule for v in violations], ["lockfile-invalid"])
 
     def test_rejects_unpinned_composite_action_and_broken_local_refs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -312,7 +431,19 @@ jobs:
             self.assertEqual(payload["violations"][0]["rule"], "reusable-workflow-floating-ref")
 
     def test_real_repository_passes_policy(self) -> None:
-        violations, stats = self._check(REPO_ROOT)
+        # Without allowlist, ONLY the two upstream actions without major tags in _workflow-supply-chain.yml fail.
+        strict_violations, _ = self._check(REPO_ROOT)
+        self.assertEqual(len(strict_violations), 2, f"Unexpected strict violations: {strict_violations}")
+        self.assertTrue(
+            all(
+                v.file == ".github/workflows/_workflow-supply-chain.yml" and v.rule == "external-action-major-tag"
+                for v in strict_violations
+            ),
+            f"Unexpected strict violations: {strict_violations}",
+        )
+
+        # With explicit opt-in allowlist for those two actions, the entire repo passes.
+        violations, stats = self._check(REPO_ROOT, allow_non_major=REPO_ALLOW_NON_MAJOR)
         self.assertEqual(violations, [], f"Repo failed policy: {violations}")
         self.assertGreaterEqual(stats["workflows_checked"], 18)
 
@@ -331,6 +462,7 @@ class WorkflowContractTests(unittest.TestCase):
             "runner",
             "lockfile_args",
             "policy_check_actions",
+            "policy_allow_non_major",
             "zizmor_inputs",
             "zizmor_collect",
             "zizmor_persona",
@@ -342,6 +474,7 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(expected, inputs)
         self.assertEqual(inputs["runner"]["default"], "linux")
         self.assertEqual(inputs["lockfile_args"]["default"], "--verify")
+        self.assertEqual(inputs["policy_allow_non_major"]["default"], "")
         self.assertEqual(inputs["zizmor_min_severity"]["default"], "medium")
         self.assertIn("LOCKFILE_TOKEN", call["secrets"])
         self.assertFalse(call["secrets"]["LOCKFILE_TOKEN"]["required"])
@@ -403,6 +536,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertLess(checkout_idx, policy_idx)
         self.assertLess(policy_idx, zizmor_idx)
         self.assertIs(steps[checkout_idx]["with"]["persist-credentials"], False)
+        self.assertEqual(
+            steps[policy_idx]["with"]["allow_non_major"],
+            "${{ inputs.policy_allow_non_major }}",
+        )
         self.assertIs(steps[zizmor_idx]["with"]["advanced-security"], False)
 
     def test_dogfood_ci_workflow_calls_reusable_workflow(self) -> None:

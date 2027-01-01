@@ -126,7 +126,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 10
     steps:
-      - uses: actions/setup-node@v6.5.0
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
       - uses: $/actions/mcp-smoke
@@ -157,7 +157,7 @@ jobs:
       cancel-in-progress: false
       queue: max # unknown to actionlint 1.7.12: .github/actionlint.yaml
     steps:
-      - uses: actions/setup-node@v6.5.0
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
       - name: Sync portal capabilities

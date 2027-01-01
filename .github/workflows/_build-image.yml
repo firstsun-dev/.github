@@ -74,7 +74,7 @@ jobs:
       # `secrets` cannot be read in a step `if`.
       HAS_REGISTRY_LOGIN: ${{ secrets.REGISTRY_USERNAME != '' }}
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
 
@@ -124,14 +124,14 @@ jobs:
 
       - name: Set up QEMU
         if: steps.plan.outputs.qemu != ''
-        uses: docker/setup-qemu-action@v4.4.0
+        uses: docker/setup-qemu-action@v4
         with:
           platforms: ${{ steps.plan.outputs.qemu }}
           cache-image: false
 
       - name: Set up Docker Buildx
         id: buildx
-        uses: docker/setup-buildx-action@v4.4.1
+        uses: docker/setup-buildx-action@v4
         with:
           # The cleanup step removes the builder: a post hook would look for it in the already deleted DOCKER_CONFIG.
           cleanup: false
@@ -157,14 +157,14 @@ jobs:
 
       - name: Image metadata
         id: meta
-        uses: docker/metadata-action@v6.2.0
+        uses: docker/metadata-action@v6
         with:
           images: ${{ steps.plan.outputs.image }}
           tags: ${{ inputs.tags }}
 
       - name: Build and push
         id: build
-        uses: docker/build-push-action@v7.4.0
+        uses: docker/build-push-action@v7
         with:
           context: ${{ inputs.context }}
           file: ${{ inputs.file }}

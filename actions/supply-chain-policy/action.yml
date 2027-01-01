@@ -1,10 +1,11 @@
 name: Supply Chain Policy Check
 description: >
   Enforces Firstsun Dev GitHub Actions supply-chain policy (External Actions
-  pinned via version tags + actions.lock, Reusable Workflows pinned via 40-char
-  full SHA, composite actions pinned via 40-char full SHA) and resolves the
-  effective zizmor configuration file path for the calling repository.
-  Called as `uses: $/actions/supply-chain-policy` from `_workflow-supply-chain.yml`.
+  pinned via major version tags `^v[0-9]+$` + actions.lock, Reusable Workflows
+  pinned via 40-char full SHA, composite actions pinned via 40-char full SHA)
+  and resolves the effective zizmor configuration file path for the calling
+  repository. Called as `uses: $/actions/supply-chain-policy` from
+  `_workflow-supply-chain.yml`.
 
 inputs:
   check_actions:
@@ -15,6 +16,10 @@ inputs:
     description: 'Require .github/workflows/actions.lock to exist and list every workflow'
     required: false
     default: 'true'
+  allow_non_major:
+    description: 'Optional newline- or comma-separated allowlist of exact owner/repo[/subpath] actions whose upstream publishes no major version tag'
+    required: false
+    default: ''
   zizmor_config:
     description: 'Optional explicit path to a zizmor config file in the caller repository'
     required: false
@@ -62,6 +67,7 @@ runs:
       env:
         CHECK_ACTIONS: ${{ inputs.check_actions }}
         REQUIRE_LOCKFILE: ${{ inputs.require_lockfile }}
+        ALLOW_NON_MAJOR: ${{ inputs.allow_non_major }}
       run: |
         set -euo pipefail
         PY="python3"
@@ -80,6 +86,9 @@ runs:
         fi
         if [ "$REQUIRE_LOCKFILE" != "true" ]; then
           args+=(--no-require-lockfile)
+        fi
+        if [ -n "$ALLOW_NON_MAJOR" ]; then
+          args+=(--allow-non-major "$ALLOW_NON_MAJOR")
         fi
 
         "$PY" "$GITHUB_ACTION_PATH/check_policy.py" "${args[@]}"

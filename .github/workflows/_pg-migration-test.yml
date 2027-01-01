@@ -54,7 +54,7 @@ jobs:
       MIGRATIONS_PATH: ${{ inputs.migrations-path }}
       ATLAS_CONFIG: ${{ inputs.atlas-config }}
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
 
       - name: Install Atlas CLI
         run: |

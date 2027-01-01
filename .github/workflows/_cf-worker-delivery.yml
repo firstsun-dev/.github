@@ -139,7 +139,7 @@ jobs:
       PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -194,7 +194,7 @@ jobs:
       PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -257,7 +257,7 @@ jobs:
             -f description="Superseded by a newer push before publish; nothing deployed" >/dev/null \
             || echo "::warning::could not mark the superseded $ENV_NAME deployment inactive"
       # A Preview's source is PR-controlled: this credential-bearing job never checks it out or installs it (the app-smoke job does, without secrets).
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
         if: steps.go.outputs.go == 'true' && fromJSON(inputs.descriptor).target != 'preview'
         with:
           ref: ${{ github.sha }}
@@ -298,7 +298,7 @@ jobs:
           env_name="$(jq -r .environment <<<"$DESCRIPTOR")"; slot="$(jq -r .slot <<<"$DESCRIPTOR")"
           echo "name=smoke-report-${env_name//\//-}-${slot}-${ATTEMPT}" >> "$GITHUB_OUTPUT"
       - name: Upload smoke report (failure only)
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v7
         if: failure()
         continue-on-error: true
         with:
@@ -354,7 +354,7 @@ jobs:
           pub="$(printf '%s' "$h" | jq -r '.published == "true"')"
           blocked="$(printf '%s' "$k" | jq -r '.gate_blocked == "true"')"
           if [ "$pub" = true ] && [ "$blocked" != true ] && [ "$POLICY_OK" = true ]; then echo "go=true" >> "$GITHUB_OUTPUT"; else echo "go=false" >> "$GITHUB_OUTPUT"; fi
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
         if: steps.go.outputs.go == 'true'
         with:
           ref: ${{ github.sha }}

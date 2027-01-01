@@ -4,74 +4,74 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/_build-image.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'docker/build-push-action@v7.4.0'
-        - 'docker/metadata-action@v6.2.0'
-        - 'docker/setup-buildx-action@v4.4.1'
-        - 'docker/setup-qemu-action@v4.4.0'
+        - 'actions/checkout@v6'
+        - 'docker/build-push-action@v7'
+        - 'docker/metadata-action@v6'
+        - 'docker/setup-buildx-action@v4'
+        - 'docker/setup-qemu-action@v4'
     '.github/workflows/_cf-worker-ci.yml':
-        - 'actions/checkout@v6.1.0'
+        - 'actions/checkout@v6'
         - 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'
-        - 'actions/upload-artifact@v7.0.2'
+        - 'actions/upload-artifact@v7'
         - 'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
     '.github/workflows/_cf-worker-delivery.yml':
-        - 'actions/checkout@v6.1.0'
+        - 'actions/checkout@v6'
         - 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'
-        - 'actions/upload-artifact@v7.0.2'
+        - 'actions/upload-artifact@v7'
         - 'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
     '.github/workflows/_cf-worker-lifecycle.yml': []
     '.github/workflows/_cf-worker-preview-gc.yml':
-        - 'actions/setup-node@v6.5.0'
-        - 'actions/upload-artifact@v7.0.2'
+        - 'actions/setup-node@v6'
+        - 'actions/upload-artifact@v7'
     '.github/workflows/_cf-worker-v2.yml':
-        - 'actions/checkout@v6.1.0'
+        - 'actions/checkout@v6'
         - 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'
-        - 'actions/setup-node@v6.5.0'
+        - 'actions/setup-node@v6'
         - 'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
     '.github/workflows/_detect-changes.yml':
-        - 'actions/checkout@v6.1.0'
+        - 'actions/checkout@v6'
     '.github/workflows/_lighthouse-template.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'actions/setup-node@v6.5.0'
-        - 'actions/upload-artifact@v7.0.2'
+        - 'actions/checkout@v6'
+        - 'actions/setup-node@v6'
+        - 'actions/upload-artifact@v7'
     '.github/workflows/_mcp-post-deploy.yml':
-        - 'actions/setup-node@v6.5.0'
+        - 'actions/setup-node@v6'
     '.github/workflows/_pg-migration-deploy.yml':
-        - 'actions/checkout@v6.1.0'
+        - 'actions/checkout@v6'
     '.github/workflows/_pg-migration-test.yml':
-        - 'actions/checkout@v6.1.0'
+        - 'actions/checkout@v6'
     '.github/workflows/_speedinsights-template.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'actions/setup-node@v6.5.0'
-        - 'actions/upload-artifact@v7.0.2'
+        - 'actions/checkout@v6'
+        - 'actions/setup-node@v6'
+        - 'actions/upload-artifact@v7'
     '.github/workflows/_workflow-supply-chain.yml':
-        - 'actions/checkout@v6.1.0'
+        - 'actions/checkout@v6'
         - 'github/gh-actions-lock@verify/v0.5.1'
         - 'zizmorcore/zizmor-action@v0.10.0'
     '.github/workflows/_zap-scan-template.yml':
-        - 'actions/upload-artifact@v7.0.2'
+        - 'actions/upload-artifact@v7'
     '.github/workflows/cf-worker-v2-ci.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'actions/setup-node@v6.5.0'
+        - 'actions/checkout@v6'
+        - 'actions/setup-node@v6'
     '.github/workflows/obsidian-plugin-ci.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'actions/setup-node@v6.5.0'
-        - 'actions/upload-artifact@v7.0.2'
-        - 'dorny/paths-filter@v4.0.3'
-        - 'pnpm/action-setup@v6.1.1'
+        - 'actions/checkout@v6'
+        - 'actions/setup-node@v6'
+        - 'actions/upload-artifact@v7'
+        - 'dorny/paths-filter@v4'
+        - 'pnpm/action-setup@v6'
     '.github/workflows/obsidian-plugin-release-build.yml':
-        - 'actions/attest-build-provenance@v4.2.2'
-        - 'actions/checkout@v6.1.0'
-        - 'actions/setup-node@v6.5.0'
-        - 'pnpm/action-setup@v6.1.1'
+        - 'actions/attest-build-provenance@v4'
+        - 'actions/checkout@v6'
+        - 'actions/setup-node@v6'
+        - 'pnpm/action-setup@v6'
     '.github/workflows/rclone-sync.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'firstsun-dev/.github@v2.10.2'
+        - 'actions/checkout@v6'
+        - 'firstsun-dev/.github@v2'
     '.github/workflows/workflow-supply-chain-ci.yml':
-        - 'actions/checkout@v6.1.0'
+        - 'actions/checkout@v6'
 dependencies:
-    'actions/attest-build-provenance@v4.2.2':
-        ref: 'v4.2.2'
+    'actions/attest-build-provenance@v4':
+        ref: 'v4'
         commit: 'sha1-4d101475d8b20a2381f78447822ac1eab6504dd8'
         owner_id: 44036562
         repo_id: 760702757
@@ -82,8 +82,8 @@ dependencies:
         commit: 'sha1-508db95dd578ae2727ebd6217d5ba78e4fbda05d'
         owner_id: 44036562
         repo_id: 760701061
-    'actions/checkout@v6.1.0':
-        ref: 'v6.1.0'
+    'actions/checkout@v6':
+        ref: 'v6'
         commit: 'sha1-d23441a48e516b6c34aea4fa41551a30e30af803'
         owner_id: 44036562
         repo_id: 197814629
@@ -92,43 +92,43 @@ dependencies:
         commit: 'sha1-249970729cb0ef3589644e2896645e5dc5ba9c38'
         owner_id: 44036562
         repo_id: 189476904
-    'actions/setup-node@v6.5.0':
-        ref: 'v6.5.0'
+    'actions/setup-node@v6':
+        ref: 'v6'
         commit: 'sha1-249970729cb0ef3589644e2896645e5dc5ba9c38'
         owner_id: 44036562
         repo_id: 189476904
-    'actions/upload-artifact@v7.0.2':
-        ref: 'v7.0.2'
+    'actions/upload-artifact@v7':
+        ref: 'v7'
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'docker/build-push-action@v7.4.0':
-        ref: 'v7.4.0'
+    'docker/build-push-action@v7':
+        ref: 'v7'
         commit: 'sha1-c3c9e263c25d99ce0380d002d59b67737d91b0dc'
         owner_id: 5429470
         repo_id: 241092383
-    'docker/metadata-action@v6.2.0':
-        ref: 'v6.2.0'
+    'docker/metadata-action@v6':
+        ref: 'v6'
         commit: 'sha1-dc802804100637a589fabce1cb79ff13a1411302'
         owner_id: 5429470
         repo_id: 306769011
-    'docker/setup-buildx-action@v4.4.1':
-        ref: 'v4.4.1'
+    'docker/setup-buildx-action@v4':
+        ref: 'v4'
         commit: 'sha1-f87e5991a6d7451dcb8d9637bfbc97413f497069'
         owner_id: 5429470
         repo_id: 288485773
-    'docker/setup-qemu-action@v4.4.0':
-        ref: 'v4.4.0'
+    'docker/setup-qemu-action@v4':
+        ref: 'v4'
         commit: 'sha1-99012661954931238ded8c8b007157a8430204e1'
         owner_id: 5429470
         repo_id: 288487894
-    'dorny/paths-filter@v4.0.3':
-        ref: 'v4.0.3'
+    'dorny/paths-filter@v4':
+        ref: 'v4'
         commit: 'sha1-ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d'
         owner_id: 1588572
         repo_id: 265601040
-    'firstsun-dev/.github@v2.10.2':
-        ref: 'v2.10.2'
+    'firstsun-dev/.github@v2':
+        ref: 'v2'
         commit: 'sha1-3ba7a64c3be31b527d0212d26ff1f249568710cf'
         owner_id: 271927704
         repo_id: 1222488959
@@ -147,8 +147,8 @@ dependencies:
         commit: 'sha1-73e46992e05b19abd31f2f3c20e0e7370d762115'
         owner_id: 21320719
         repo_id: 262289747
-    'pnpm/action-setup@v6.1.1':
-        ref: 'v6.1.1'
+    'pnpm/action-setup@v6':
+        ref: 'v6'
         commit: 'sha1-73e46992e05b19abd31f2f3c20e0e7370d762115'
         owner_id: 21320719
         repo_id: 262289747

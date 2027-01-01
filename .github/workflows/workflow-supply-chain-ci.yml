@@ -22,6 +22,12 @@ jobs:
     uses: $/.github/workflows/_workflow-supply-chain.yml
     with:
       runner: ubuntu-latest
+      # Explicit opt-in only for upstream actions that publish no major tag:
+      # - github/gh-actions-lock (uses verify/vX.Y.Z tags only)
+      # - zizmorcore/zizmor-action (pre-1.0 v0.X.Y tags only)
+      policy_allow_non_major: |
+        github/gh-actions-lock
+        zizmorcore/zizmor-action
 
   policy-tests:
     name: Supply Chain Policy Tests
@@ -30,7 +36,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - run: pip install --quiet pyyaml==6.0.2

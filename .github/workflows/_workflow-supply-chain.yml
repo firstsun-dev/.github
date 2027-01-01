@@ -5,8 +5,9 @@ name: Workflow Supply Chain Check
 # supply-chain standard:
 #   1. Lockfile Validation — official `github/gh-actions-lock` (`--verify`)
 #      against `.github/workflows/actions.lock`
-#   2. Policy Check — External Actions use version tags (no bare SHAs or
-#      floating branches), Reusable Workflows use 40-char full SHAs
+#   2. Policy Check — External Actions use major version tags `^v[0-9]+$`
+#      (no minor/patch tags, bare SHAs, or floating branches unless explicitly
+#      allowlisted), Reusable Workflows use 40-char full SHAs
 #   3. Security Audit — `zizmor` across workflows, composite actions, and
 #      Dependabot config with native `actions.lock` awareness
 #
@@ -33,6 +34,11 @@ on:
         required: false
         type: boolean
         default: true
+      policy_allow_non_major:
+        description: 'Optional opt-in allowlist (newline- or comma-separated exact owner/repo[/subpath]) for upstream actions that publish no major tag'
+        required: false
+        type: string
+        default: ''
       zizmor_inputs:
         description: 'Whitespace-separated paths passed to zizmor (default: ".")'
         required: false
@@ -86,7 +92,7 @@ jobs:
     steps:
       - name: Checkout repository
         id: checkout
-        uses: actions/checkout@v6.1.0
+        uses: actions/checkout@v6
         with:
           persist-credentials: false
 
@@ -104,6 +110,7 @@ jobs:
         uses: $/actions/supply-chain-policy
         with:
           check_actions: ${{ inputs.policy_check_actions }}
+          allow_non_major: ${{ inputs.policy_allow_non_major }}
           zizmor_config: ${{ inputs.zizmor_config }}
 
       - name: Security audit (zizmor)

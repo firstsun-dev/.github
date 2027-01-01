@@ -4,10 +4,16 @@
 Enforces organization policy on `.github/workflows/*.{yml,yaml}` (and composite
 actions under `actions/` or `.github/actions/`):
 
-1. External Actions in workflows MUST use version tags (e.g. `@v6.1.0`, `@v6`,
-   `@verify/v0.5.1`) backed by `.github/workflows/actions.lock` — bare commit
-   SHAs and floating branch refs (`@main`, `@master`, `@HEAD`, etc.) are
-   rejected.
+1. External Actions in workflows MUST use major version tags (`^v[0-9]+$`,
+   e.g. `@v6`, `@v7`, `@v4`) backed by `.github/workflows/actions.lock`
+   (generated via `gh actions-lock --no-narrow`). Bare commit SHAs, floating
+   branches (`@main`, `@master`, `@HEAD`, etc.), and minor/patch tags
+   (`@v6.1.0`, `@v4.4.0`) are rejected by default.
+   - For rare upstream actions that do not publish a major tag (e.g. pre-1.0
+     `v0.x.y` or path-prefixed `verify/v0.x.y`), callers may explicitly opt in
+     specific `owner/repo` (or `owner/repo/subpath`) entries via
+     `--allow-non-major`; allowlisted actions must still use a valid version
+     tag (never a bare SHA or floating branch).
 2. Remote Reusable Workflow calls (`jobs.<id>.uses`) MUST be pinned to a full
    40-character lowercase hexadecimal commit SHA (with optional `# vX.Y.Z`
    comment) — tags, short SHAs, and floating branches are rejected.
@@ -31,15 +37,19 @@ import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import yaml
 
 FULL_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 ANY_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 SHORT_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,39}$")
+MAJOR_VERSION_TAG_RE = re.compile(r"^v[0-9]+$")
 VERSION_TAG_RE = re.compile(
     r"^(?:[A-Za-z0-9._-]+/)*v?[0-9]+(?:\.[0-9]+){0,2}(?:[-+][A-Za-z0-9._-]+)?$"
+)
+ALLOWLIST_ENTRY_RE = re.compile(
+    r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$"
 )
 EXTERNAL_ACTION_RE = re.compile(
     r"^(?P<owner>[A-Za-z0-9_.-]+)/(?P<repo>[A-Za-z0-9_.-]+)(?:/(?P<subpath>[^\s@]+))?@(?P<ref>[^\s@]+)$"
@@ -109,6 +119,27 @@ def _load_yaml(path: Path) -> Any:
 
 def _rel(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
+
+
+def parse_allowlist(entries: Iterable[str] | None) -> frozenset[str]:
+    """Parse and validate explicit non-major allowlist entries (`owner/repo[/subpath]`).
+
+    Wildcards (e.g. `*` or `actions/*`) are rejected so major-tag enforcement
+    cannot be disabled broadly.
+    """
+    normalized: set[str] = set()
+    for raw in entries or ():
+        for part in re.split(r"[\s,]+", raw.strip()):
+            if not part or part.startswith("#"):
+                continue
+            cleaned = part.strip("/")
+            if not ALLOWLIST_ENTRY_RE.match(cleaned):
+                raise ValueError(
+                    f"invalid allow-non-major entry {part!r}: must be an exact "
+                    "'owner/repo' or 'owner/repo/subpath' without wildcards"
+                )
+            normalized.add(cleaned.lower())
+    return frozenset(normalized)
 
 
 def _local_action_exists(root: Path, rel_path: str) -> bool:
@@ -240,7 +271,12 @@ def _validate_job_uses(
 
 
 def _validate_workflow_step_uses(
-    uses: Any, rel_file: str, job_id: str, root: Path, violations: list[Violation]
+    uses: Any,
+    rel_file: str,
+    job_id: str,
+    root: Path,
+    allow_non_major: frozenset[str],
+    violations: list[Violation],
 ) -> None:
     line = _line_of(uses)
     if not isinstance(uses, str) or not uses.strip():
@@ -299,7 +335,7 @@ def _validate_workflow_step_uses(
                 rule="action-format",
                 file=rel_file,
                 line=line,
-                message=f"job '{job_id}': external action `{raw}` must match `owner/repo[/subpath]@<version-tag>`",
+                message=f"job '{job_id}': external action `{raw}` must match `owner/repo[/subpath]@v<major>`",
             )
         )
         return
@@ -312,7 +348,7 @@ def _validate_workflow_step_uses(
                 file=rel_file,
                 line=line,
                 message=(
-                    f"job '{job_id}': external action `{raw}` must use a version tag backed by "
+                    f"job '{job_id}': external action `{raw}` must use a major version tag backed by "
                     "`.github/workflows/actions.lock`, not a hand-written commit SHA"
                 ),
             )
@@ -327,24 +363,48 @@ def _validate_workflow_step_uses(
                 line=line,
                 message=(
                     f"job '{job_id}': external action `{raw}` uses forbidden floating ref `@{ref}`; "
-                    "use a version tag (e.g. `@v6.1.0`) and run `gh actions-lock`"
+                    "use a major version tag (e.g. `@v6`) and run `gh actions-lock --no-narrow`"
                 ),
             )
         )
         return
 
-    if not VERSION_TAG_RE.match(ref):
+    if MAJOR_VERSION_TAG_RE.match(ref):
+        return
+
+    repo_slug = f"{m.group('owner')}/{m.group('repo')}".lower()
+    subpath = m.group("subpath")
+    full_slug = f"{repo_slug}/{subpath.lower()}" if subpath else repo_slug
+    is_allowlisted = full_slug in allow_non_major or repo_slug in allow_non_major
+
+    if is_allowlisted:
+        if VERSION_TAG_RE.match(ref):
+            return
         violations.append(
             Violation(
                 rule="external-action-version-tag",
                 file=rel_file,
                 line=line,
                 message=(
-                    f"job '{job_id}': external action `{raw}` ref `@{ref}` is not a recognized version tag "
-                    "(expected e.g. `v6.1.0`, `v6`, or `verify/v0.5.1`)"
+                    f"job '{job_id}': allowlisted external action `{raw}` ref `@{ref}` is not a recognized "
+                    "version tag (expected e.g. `v0.10.0` or `verify/v0.5.1`)"
                 ),
             )
         )
+        return
+
+    violations.append(
+        Violation(
+            rule="external-action-major-tag",
+            file=rel_file,
+            line=line,
+            message=(
+                f"job '{job_id}': external action `{raw}` must use a major version tag matching `^v[0-9]+$` "
+                f"(e.g. `@v6`, `@v7`), not `@{ref}`; run `gh actions-lock --no-narrow` to preserve major tags "
+                "(or opt in via `policy_allow_non_major` if upstream publishes no major tag)"
+            ),
+        )
+    )
 
 
 def _validate_composite_step_uses(
@@ -460,8 +520,10 @@ def check_repository(
     *,
     check_actions: bool = True,
     require_lockfile: bool = True,
+    allow_non_major: Iterable[str] | None = None,
 ) -> tuple[list[Violation], dict[str, int]]:
     violations: list[Violation] = []
+    allowlist = parse_allowlist(allow_non_major)
     wf_dir = root / ".github" / "workflows"
     workflows = (
         sorted(
@@ -535,7 +597,12 @@ def check_repository(
                     if isinstance(step, dict) and "uses" in step:
                         stats["external_actions_checked"] += 1
                         _validate_workflow_step_uses(
-                            step["uses"], rel_file, str(job_id), root, violations
+                            step["uses"],
+                            rel_file,
+                            str(job_id),
+                            root,
+                            allowlist,
+                            violations,
                         )
 
     if require_lockfile:
@@ -546,7 +613,7 @@ def check_repository(
                     rule="lockfile-missing",
                     file=".github/workflows/actions.lock",
                     line=1,
-                    message="missing `.github/workflows/actions.lock`; run `gh actions-lock` to generate it",
+                    message="missing `.github/workflows/actions.lock`; run `gh actions-lock --no-narrow` to generate it",
                 )
             )
         else:
@@ -593,7 +660,7 @@ def check_repository(
                                         line=1,
                                         message=(
                                             f"workflow `{wf_rel}` is not recorded in `.github/workflows/actions.lock`; "
-                                            "run `gh actions-lock`"
+                                            "run `gh actions-lock --no-narrow`"
                                         ),
                                     )
                                 )
@@ -652,6 +719,15 @@ def main(argv: list[str] | None = None) -> int:
         help="Do not require .github/workflows/actions.lock",
     )
     parser.add_argument(
+        "--allow-non-major",
+        action="append",
+        default=[],
+        help=(
+            "Opt-in allowlist for upstream actions without a major version tag "
+            "(exact 'owner/repo' or 'owner/repo/subpath'; repeatable or comma/newline separated)"
+        ),
+    )
+    parser.add_argument(
         "--github-annotations",
         action="store_true",
         help="Emit GitHub Actions ::error:: annotations for violations",
@@ -665,11 +741,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
-    violations, stats = check_repository(
-        root,
-        check_actions=not args.no_check_actions,
-        require_lockfile=not args.no_require_lockfile,
-    )
+    try:
+        violations, stats = check_repository(
+            root,
+            check_actions=not args.no_check_actions,
+            require_lockfile=not args.no_require_lockfile,
+            allow_non_major=args.allow_non_major,
+        )
+    except ValueError as exc:
+        if args.github_annotations:
+            print(f"::error title=Supply Chain Policy (config)::{exc}")
+        else:
+            print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
     if args.as_json:
         print(

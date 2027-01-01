@@ -6,7 +6,8 @@
 
 | 項目 | 標準做法 | 驗證機制 |
 | --- | --- | --- |
-| **External Actions（Workflow 內）** | 使用版本 Tag（例如 `actions/checkout@v6.1.0`、`github/gh-actions-lock@verify/v0.5.1`）＋官方 Lockfile `.github/workflows/actions.lock`；**禁止手寫裸 SHA 或浮動分支**（`@main` / `@master`） | `github/gh-actions-lock@verify/v0.5.1`（`--verify`）＋ `$/actions/supply-chain-policy` |
+| **External Actions（Workflow 內）** | 一律使用**大版號 Tag**（`^v[0-9]+$`，例如 `actions/checkout@v6`、`actions/upload-artifact@v7`、`docker/setup-qemu-action@v4`）＋官方 Lockfile `.github/workflows/actions.lock`；**禁止細版號（如 `@v6.1.0`）、手寫裸 SHA 或浮動分支**（`@main` / `@master`） | `github/gh-actions-lock@verify/v0.5.1`（`--verify`）＋ `$/actions/supply-chain-policy` |
+| **無大版號 Tag 之少數特例** | 僅針對上游確實未發布大版號 Tag 的 Action（例如 `github/gh-actions-lock@verify/v0.5.1`、pre-1.0 的 `zizmorcore/zizmor-action@v0.10.0`），可透過 `policy_allow_non_major` 明確 opt-in 指定精確 `owner/repo`（禁止萬用字元；仍必須是版本 Tag 且受 `actions.lock` 鎖定） | `$/actions/supply-chain-policy`（預設嚴格大版號） |
 | **Reusable Workflows（`jobs.<id>.uses`）** | 鎖定完整 **40 碼小寫 Commit SHA**，建議加上版本註解（例如 `@<40-char-sha> # v2.10.2`）；**禁止 `@main` / `@master` 或版本 Tag** | `$/actions/supply-chain-policy` ＋ `zizmor`（`unpinned-uses`） |
 | **獨立 Composite Actions（`actions/**/action.yml`）** | 內部呼叫外部 Action 時鎖定 **40 碼小寫 Commit SHA**（可帶 `# vX.Y.Z` 註解）；同 repo 呼叫請用 `$/actions/...` | `$/actions/supply-chain-policy` ＋ `zizmor`（`unpinned-uses`） |
 | **依賴自動更新** | `.github/dependabot.yml` 啟用 `github-actions` 並設定 `cooldown: default-days: 7` | `zizmor`（`dependabot-cooldown`） |
@@ -32,8 +33,8 @@ gh extension upgrade actions-lock
 
 ```bash
 # 首次導入或修改 workflow 的 uses: 後，產生／更新 .github/workflows/actions.lock
-# 預設會將 @v6 類型的 major tag 收斂為完整 semver tag（例如 @v6.1.0），避免上游移動 major tag 導致驗證中斷
-gh actions-lock
+# 請務必加上 --no-narrow，以保留大版號 Tag（例如 @v6、@v7），避免被自動改寫為細版號（@v6.1.0）
+gh actions-lock --no-narrow
 
 # 唯讀驗證（CI 同等檢查：確認 lockfile 完整、未過期、且上游 commit 可達）
 gh actions-lock --verify
@@ -41,11 +42,11 @@ gh actions-lock --verify
 # 離線覆蓋率檢查（適合 pre-commit，不驗證上游來源）
 gh actions-lock --verify-local
 
-# 主動重新解析已移動的浮動 ref（僅在確認上游變更安全後使用）
+# 主動重新解析已移動的大版號 Tag 至上游最新 commit（僅在確認上游變更安全後使用）
 gh actions-lock --relock
 ```
 
-> **重要原則**：切勿手動編輯或刪除 `.github/workflows/actions.lock`。若發生合併衝突，請先從預設分支還原 lockfile（`git checkout origin/main -- .github/workflows/actions.lock`），再重新執行 `gh actions-lock` 並檢視 diff。
+> **重要原則**：切勿手動編輯或刪除 `.github/workflows/actions.lock`。若發生合併衝突，請先從預設分支還原 lockfile（`git checkout origin/main -- .github/workflows/actions.lock`），再重新執行 `gh actions-lock --no-narrow` 並檢視 diff。
 
 ---
 
@@ -80,6 +81,15 @@ jobs:
       runner: linux
 ```
 
+> 一般 caller repo 透過 `_workflow-supply-chain.yml` 呼叫即可，**不需要**設定 `policy_allow_non_major`。僅當該 repo 自身的 workflow 直接使用了上游確實無大版號 Tag 的外部 Action 時，才在 `policy_allow_non_major` 以換行或逗號列出精確 `owner/repo`（不接受萬用字元 `*`）：
+>
+> ```yaml
+>     with:
+>       runner: linux
+>       policy_allow_non_major: |
+>         some-org/pre-1-0-action
+> ```
+
 若 repo 的 workflow 有引用**其他私人 repo** 的 Action，預設 `GITHUB_TOKEN` 無法讀取該私人 repo，請改傳具 `Contents: read` 權限的 GitHub App token 或 PAT（否則可改用 `lockfile_args: '--verify-local'`）：
 
 ```yaml
@@ -92,8 +102,9 @@ jobs:
 | 參數 | 類型 | 預設值 | 說明 |
 | --- | --- | --- | --- |
 | `runner` | string | `linux` | 執行 runner label（相容 `linux` 與 `ubuntu-latest`；fork PR 自動強制改用 `ubuntu-24.04`） |
-| `lockfile_args` | string | `--verify` | 傳給 `gh-actions-lock` 的旗標（例如 `--verify --fail-on-warning` 或 `--verify-local`） |
+| `lockfile_args` | string | `--verify` | 傳給 `gh-actions-lock` 的旗標（例如 `--verify` 或 `--verify-local`） |
 | `policy_check_actions` | boolean | `true` | 是否同時檢查 `actions/` 與 `.github/actions/` 內的 composite action |
+| `policy_allow_non_major` | string | `''` | 可選的 opt-in 清單（換行或逗號分隔之精確 `owner/repo[/subpath]`），僅供上游無大版號 Tag 的少數特例使用；預設嚴格要求 `^v[0-9]+$` |
 | `zizmor_inputs` | string | `.` | 傳給 `zizmor` 掃描的路徑 |
 | `zizmor_collect` | string | `workflows,actions,dependabot` | `zizmor` 收集範圍（涵蓋 workflows、composite actions 與 dependabot 設定） |
 | `zizmor_persona` | string | `regular` | `zizmor` 稽核人格：`regular` / `pedantic` / `auditor` |
@@ -159,9 +170,9 @@ updates:
 1. 確認本 repo（`firstsun-dev/.github`）此標準 PR 已合併並切出新版本 tag（例如 `v2.11.0`），記下該 tag 對應的 40 碼 commit SHA。
 2. 在目標 repo：
    - 將所有 Reusable Workflow 呼叫改為 `...@<40-char-sha> # v2.11.0`。
-   - 確認 External Actions 皆使用版本 Tag（移除任何手寫裸 SHA 或 `@main`）。
+   - 確認所有 External Actions 皆使用**大版號 Tag**（`^v[0-9]+$`，如 `@v6`、`@v7`、`@v4`；移除細版號、手寫裸 SHA 或 `@main`）。
    - 新增 `.github/workflows/supply-chain.yml` 呼叫 `_workflow-supply-chain.yml@<40-char-sha>`。
    - 補齊／更新 `.github/dependabot.yml`（含 `github-actions` 與 `cooldown: default-days: 7`）。
-   - 執行 `gh actions-lock` 產生 `.github/workflows/actions.lock`（並收斂主要版本 tag 為完整 semver tag）。
+   - 執行 `gh actions-lock --no-narrow` 產生 `.github/workflows/actions.lock`（保留大版號 Tag）。
    - 本機執行 `gh actions-lock --verify` 與 `zizmor --collect=workflows,actions,dependabot --min-severity=medium .` 確認零違規。
 3. 開 PR 驗證 `Supply Chain` check 通過，完成後視需要納入 Branch Protection Required Checks。
