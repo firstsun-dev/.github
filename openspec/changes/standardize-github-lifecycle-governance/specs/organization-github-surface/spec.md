@@ -43,7 +43,17 @@ A repository SHALL be enrolled only by a recorded owner decision for its pilot o
 #### Scenario: A repository has not been enrolled
 - **WHEN** an Issue or PR event comes from a repository without a recorded enrollment decision
 - **THEN** no status, priority, classification or dispatch action SHALL be performed
-- **AND** read-only inventory remains allowed
+- **AND** read-only inventory and separately owner-approved read-only notification or diagnosis remain allowed
+- **AND** the existence of a label definition SHALL NOT count as enrollment
+
+### Requirement: Outside contributions are exempt until accepted
+
+In an enrolled public repository, an Issue or PR from an outside contributor SHALL be exempt from these rules until Owner or PM accepts it for work. On acceptance it SHALL become a managed Issue or governed PR. An exempt item SHALL NOT be dispatched, and an outside PR SHALL NOT merge before acceptance.
+
+#### Scenario: An outside contributor opens a PR
+- **WHEN** the PR has not been accepted for work
+- **THEN** missing labels or a missing Development relation SHALL NOT be reported as a violation
+- **AND** after acceptance all governed PR requirements SHALL apply before merge
 
 ### Requirement: Managed open Issues use one canonical status label
 
@@ -105,6 +115,10 @@ Specification PRs SHALL formally link to a scoped specification Issue, and imple
 - **WHEN** a governed PR has only a body reference, branch naming convention, or timeline cross-reference, or lacks a verified native Issue relationship
 - **THEN** the workflow SHALL block readiness/dispatch/merge and require the native Development relation
 - **AND** it SHALL verify the association in both directions via GitHub UI or API after opening the PR
+
+#### Scenario: A bot opens a PR
+- **WHEN** a dependency or other bot opens a governed PR
+- **THEN** a scoped Issue SHALL be created and formally linked for that PR, manually during the pilot and automatically afterwards
 
 #### Scenario: A closing keyword created the relation
 - **WHEN** a closing keyword in the PR description has caused GitHub to report the Issue in closingIssuesReferences and the PR in closedByPullRequestsReferences
@@ -189,6 +203,10 @@ Only Owner, PM or a narrowly authorized state reconciler SHALL write verified ca
 
 Only the owner or PM SHALL execute merge. PM SHALL do so only for demonstrably low-risk work under explicit bounded owner delegation, independent review, passing applicable checks and current exact-SHA approval without self-approval. Medium/high/unknown risk SHALL be owner-only. No CI/review/label event SHALL itself execute merge.
 
+#### Scenario: A specification concerns authority
+- **WHEN** a spec PR concerns authentication, permissions or production authority
+- **THEN** it SHALL be high risk and only the owner SHALL merge it, even when it changes documentation only
+
 #### Scenario: A PM considers a merge
 - **WHEN** PM considers merging a PR
 - **THEN** PM SHALL verify actual diff/risk, scope, current SHA, target, formal Development relation, independent review, checks, blocker and delegation
@@ -249,6 +267,34 @@ The event ingress SHALL authenticate events by verifying a webhook signature or 
 - **THEN** Orchestrator SHALL reconcile the final verified state and execute at most one equivalent eligible handoff per work item + scope revision + head SHA (where applicable) + action kind + applicable gate/approval revision
 - **AND** verified material gate changes or approval dismissal MAY create a new gate/approval revision permitting required same-SHA re-review; duplicate deliveries SHALL NOT create a new revision or reset correction budget; transient or untrusted events SHALL NOT authorize dispatch
 
+### Requirement: Agent notification uses an allowlist
+
+Adding a label SHALL notify an Agent only for status:planning, status:ready or blocked on an Issue, and spec or implementation on a PR. CI SHALL notify only when a run fails. A merged PR SHALL lead to a check of its production deployment. Every other label or event SHALL NOT notify. A notification SHALL NOT be treated as authorization.
+
+#### Scenario: A label outside the allowlist is added
+- **WHEN** another status:* label, a priority:* label or any other label, including a new owner identification label, is added
+- **THEN** no Agent SHALL be notified
+
+#### Scenario: A PR is opened and later classified
+- **WHEN** a PR is opened or marked ready without an allowlisted label being added
+- **THEN** no Agent SHALL be notified
+- **AND** adding spec or implementation SHALL notify for review, subject to draft state, classification and the other review gates
+
+#### Scenario: A CI run completes
+- **WHEN** a run completes successfully, is cancelled or is skipped
+- **THEN** no Agent SHALL be notified
+- **AND** a failed run SHALL notify for diagnosis, which SHALL NOT change anything unless correction is separately authorized
+
+#### Scenario: A PR has merged
+- **WHEN** the merge leads to a deployment in an environment named production, heaven-production or <app>/prod
+- **THEN** the production deployment SHALL be checked read-only
+- **AND** preview and dev environments SHALL be ignored
+
+#### Scenario: An ignored event changed relevant state
+- **WHEN** a dispatch is considered after events that did not notify
+- **THEN** Orchestrator SHALL re-read current Issue, PR, label, SHA, review and check state before dispatch
+- **AND** stale or invalidated approval SHALL be treated as such even though no notification was sent
+
 ### Requirement: Automated correction is limited to three rounds
 
 Only launched automated correction rounds SHALL count toward the maximum of three per approved work cycle across events and SHAs. New SHA or approval/gate revision SHALL NOT reset the budget. A fourth correction SHALL require explicit owner approval of a new cycle.
@@ -264,7 +310,7 @@ Only launched automated correction rounds SHALL count toward the maximum of thre
 
 ### Requirement: PR events route by classification, SHA and phase
 
-Events SHALL route by PR classification, current SHA and authorized phase. PM SHALL handle spec corrections, Executor SHALL handle scoped implementation corrections, approved exceptions SHALL be manually triaged by PM, and unknown/conflicting classifications SHALL NOT dispatch.
+Notified events and re-read state SHALL route by PR classification, current SHA and authorized phase. PM SHALL handle spec corrections, Executor SHALL handle scoped implementation corrections, approved exceptions SHALL be manually triaged by PM, and unknown/conflicting classifications SHALL NOT dispatch.
 
 #### Scenario: CI or review events arrive for different PR types
 - **WHEN** a current, actionable failure or review change is verified
