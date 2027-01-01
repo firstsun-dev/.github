@@ -468,12 +468,12 @@ jobs:
       # Only a Production / Dev plan reads the project's Wrangler config (the D1 to migrate); a PR Preview (untrusted code, never migrates) is never checked out
       # here. A same-repository dev_on_pr PR is a Dev delivery that DOES migrate: its merge candidate (the revision CI tested) is checked out like the branch of a
       # manual Dev promotion, for DATA only (the config is parsed; no application code runs in this job and the tooling comes from this repository's commit).
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         if: inputs.pipeline_phase != 'verify' && (github.event_name != 'pull_request' || (inputs.dev_on_pr && inputs.dev_driver != 'none' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - uses: $/actions/cf-tools
@@ -543,7 +543,7 @@ jobs:
       PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
       PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -635,7 +635,7 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: $/actions/setup

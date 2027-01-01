@@ -71,7 +71,7 @@ jobs:
       config_changed: ${{ steps.match.outputs.config_changed }}
       base_resolved: ${{ steps.match.outputs.base_resolved }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 

@@ -21,7 +21,7 @@ jobs:
     outputs:
       code: ${{ steps.filter.outputs.code }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: dorny/paths-filter@v4
         id: filter
         with:
@@ -45,12 +45,12 @@ jobs:
     if: needs.filter.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # pnpm is installed before setup-node so `cache: pnpm` can find it. The
       # version comes from the consumer's `packageManager` field (exact pin).
       - uses: pnpm/action-setup@v6
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
@@ -75,12 +75,12 @@ jobs:
         node-version: [22, 24]
       fail-fast: false
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # pnpm is installed before setup-node so `cache: pnpm` can find it. The
       # version comes from the consumer's `packageManager` field (exact pin).
       - uses: pnpm/action-setup@v6
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
@@ -113,12 +113,12 @@ jobs:
     needs: [filter]
     if: needs.filter.outputs.code == 'true'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # pnpm is installed before setup-node so `cache: pnpm` can find it. The
       # version comes from the consumer's `packageManager` field (exact pin).
       - uses: pnpm/action-setup@v6
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
@@ -179,7 +179,7 @@ jobs:
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -187,7 +187,7 @@ jobs:
       # version comes from the consumer's `packageManager` field (exact pin).
       - uses: pnpm/action-setup@v6
         if: hashFiles('pnpm-lock.yaml') != ''
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: ${{ inputs.node-version }}
           cache: ${{ hashFiles('pnpm-lock.yaml') != '' && 'pnpm' || 'npm' }}
