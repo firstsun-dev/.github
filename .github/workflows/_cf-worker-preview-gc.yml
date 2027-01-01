@@ -72,7 +72,7 @@ jobs:
       GC_ONLY_PREVIEWS: ${{ inputs.only_previews }}
       GC_REPORT_PATH: ${{ github.workspace }}/preview-gc-report.json
     steps:
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         if: inputs.enabled
         with:
           node-version: 24

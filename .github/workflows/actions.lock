@@ -4,71 +4,72 @@
 version: 'v0.0.3'
 workflows:
     '.github/workflows/_build-image.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
         - 'docker/build-push-action@v7'
         - 'docker/metadata-action@v6'
         - 'docker/setup-buildx-action@v4'
         - 'docker/setup-qemu-action@v4'
     '.github/workflows/_cf-worker-ci.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
         - 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'
         - 'actions/upload-artifact@v7'
         - 'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
     '.github/workflows/_cf-worker-delivery.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
         - 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'
         - 'actions/upload-artifact@v7'
         - 'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
     '.github/workflows/_cf-worker-lifecycle.yml': []
     '.github/workflows/_cf-worker-preview-gc.yml':
-        - 'actions/setup-node@v6'
+        - 'actions/setup-node@v7'
         - 'actions/upload-artifact@v7'
     '.github/workflows/_cf-worker-v2.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
         - 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38'
         - 'actions/setup-node@v6'
+        - 'actions/setup-node@v7'
         - 'pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115'
     '.github/workflows/_detect-changes.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
     '.github/workflows/_lighthouse-template.yml':
-        - 'actions/checkout@v6'
-        - 'actions/setup-node@v6'
+        - 'actions/checkout@v7'
+        - 'actions/setup-node@v7'
         - 'actions/upload-artifact@v7'
     '.github/workflows/_mcp-post-deploy.yml':
-        - 'actions/setup-node@v6'
+        - 'actions/setup-node@v7'
     '.github/workflows/_pg-migration-deploy.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
     '.github/workflows/_pg-migration-test.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
     '.github/workflows/_speedinsights-template.yml':
-        - 'actions/checkout@v6'
-        - 'actions/setup-node@v6'
+        - 'actions/checkout@v7'
+        - 'actions/setup-node@v7'
         - 'actions/upload-artifact@v7'
     '.github/workflows/_workflow-supply-chain.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
         - 'github/gh-actions-lock@verify/v0.5.1'
         - 'zizmorcore/zizmor-action@v0.10.0'
     '.github/workflows/_zap-scan-template.yml':
         - 'actions/upload-artifact@v7'
     '.github/workflows/cf-worker-v2-ci.yml':
-        - 'actions/checkout@v6'
-        - 'actions/setup-node@v6'
+        - 'actions/checkout@v7'
+        - 'actions/setup-node@v7'
     '.github/workflows/obsidian-plugin-ci.yml':
-        - 'actions/checkout@v6'
-        - 'actions/setup-node@v6'
+        - 'actions/checkout@v7'
+        - 'actions/setup-node@v7'
         - 'actions/upload-artifact@v7'
         - 'dorny/paths-filter@v4'
         - 'pnpm/action-setup@v6'
     '.github/workflows/obsidian-plugin-release-build.yml':
         - 'actions/attest-build-provenance@v4'
-        - 'actions/checkout@v6'
-        - 'actions/setup-node@v6'
+        - 'actions/checkout@v7'
+        - 'actions/setup-node@v7'
         - 'pnpm/action-setup@v6'
     '.github/workflows/rclone-sync.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
         - 'firstsun-dev/.github@v2'
     '.github/workflows/workflow-supply-chain-ci.yml':
-        - 'actions/checkout@v6'
+        - 'actions/checkout@v7'
 dependencies:
     'actions/attest-build-provenance@v4':
         ref: 'v4'
@@ -82,9 +83,9 @@ dependencies:
         commit: 'sha1-508db95dd578ae2727ebd6217d5ba78e4fbda05d'
         owner_id: 44036562
         repo_id: 760701061
-    'actions/checkout@v6':
-        ref: 'v6'
-        commit: 'sha1-d23441a48e516b6c34aea4fa41551a30e30af803'
+    'actions/checkout@v7':
+        ref: 'v7'
+        commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
         owner_id: 44036562
         repo_id: 197814629
     'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38':
@@ -95,6 +96,11 @@ dependencies:
     'actions/setup-node@v6':
         ref: 'v6'
         commit: 'sha1-249970729cb0ef3589644e2896645e5dc5ba9c38'
+        owner_id: 44036562
+        repo_id: 189476904
+    'actions/setup-node@v7':
+        ref: 'v7'
+        commit: 'sha1-8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce'
         owner_id: 44036562
         repo_id: 189476904
     'actions/upload-artifact@v7':
