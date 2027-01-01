@@ -39,13 +39,19 @@ runs:
 
     - name: Configure rclone
       shell: bash
+      env:
+        REMOTE_NAME: ${{ inputs.remote_name }}
+        GDRIVE_CLIENT_ID: ${{ inputs.gdrive_client_id }}
+        GDRIVE_CLIENT_SECRET: ${{ inputs.gdrive_client_secret }}
+        GDRIVE_TOKEN: ${{ inputs.gdrive_token }}
+        GDRIVE_FOLDER_ID: ${{ inputs.gdrive_folder_id }}
       run: |
         mkdir -p ~/.config/rclone
         cat > ~/.config/rclone/rclone.conf << EOF
-        [${{ inputs.remote_name }}]
+        [${REMOTE_NAME}]
         type = drive
-        client_id = ${{ inputs.gdrive_client_id }}
-        client_secret = ${{ inputs.gdrive_client_secret }}
-        token = ${{ inputs.gdrive_token }}
-        root_folder_id = ${{ inputs.gdrive_folder_id }}
+        client_id = ${GDRIVE_CLIENT_ID}
+        client_secret = ${GDRIVE_CLIENT_SECRET}
+        token = ${GDRIVE_TOKEN}
+        root_folder_id = ${GDRIVE_FOLDER_ID}
         EOF

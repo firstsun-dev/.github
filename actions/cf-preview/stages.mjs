@@ -4,6 +4,7 @@
 export const STAGES = ['verify', 'test'];
 export const MAX_TASKS = 12;
 export const TASK_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+export const DEFAULT_COMBINE_VERIFY_ID = 'static';
 const TASK_KEYS = ['id', 'cmd'];
 
 /**
@@ -87,16 +88,96 @@ export function runnerFor({ event, isFork, runner, stageClass = 'standard' }) {
   return String(runner).toLowerCase() === DEFAULT_FLEET ? RUNNER_CLASSES[stageClass] : runner;
 }
 
+/**
+ * Parse opt-in `combine_verify_tasks`: empty = disabled (null), '*' = combine all verify tasks into one job,
+ * otherwise a comma/whitespace-separated list of unique task ids matching TASK_ID_RE. Throws on malformed input.
+ */
+export function parseCombineVerifyIds(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return null;
+  const tokens = s.split(/[\s,]+/).filter(Boolean);
+  if (tokens.includes('*')) {
+    if (tokens.length !== 1) throw new Error("combine_verify_tasks: '*' cannot be mixed with specific task ids");
+    return '*';
+  }
+  const seen = new Set();
+  for (const id of tokens) {
+    if (!TASK_ID_RE.test(id)) throw new Error(`combine_verify_tasks: id '${id}' must match ${TASK_ID_RE} (lowercase, digits, dashes) or '*'`);
+    if (seen.has(id)) throw new Error(`combine_verify_tasks: duplicate task id '${id}'`);
+    seen.add(id);
+  }
+  return tokens;
+}
+
+/**
+ * Optionally combine selected lightweight Verify tasks into ONE matrix entry (so they share a single checkout + pnpm install).
+ * When disabled (combine empty) or fewer than 2 tasks match, returns `tasks` untouched (100% backward-compatible).
+ * When 2+ tasks match, replaces the first matched slot with `{ id: combineId, cmd: '', tasks_json: JSON.stringify(matched) }`,
+ * preserving task order. Missing requested ids emit a warning (supporting dynamic task lists) rather than failing.
+ */
+export function combineVerifyTasks(tasks, { combine = '', combineId = DEFAULT_COMBINE_VERIFY_ID } = {}) {
+  const resolvedId = String(combineId ?? '').trim() || DEFAULT_COMBINE_VERIFY_ID;
+  if (!TASK_ID_RE.test(resolvedId)) {
+    throw new Error(`combine_verify_id: '${resolvedId}' must match ${TASK_ID_RE} (lowercase, digits, dashes)`);
+  }
+  const spec = parseCombineVerifyIds(combine);
+  if (spec === null) return { tasks, combined: [], warnings: [] };
+
+  const warnings = [];
+  let matched;
+  let unmatched;
+  if (spec === '*') {
+    matched = tasks;
+    unmatched = [];
+  } else {
+    const wanted = new Set(spec);
+    matched = tasks.filter((t) => wanted.has(t.id));
+    unmatched = tasks.filter((t) => !wanted.has(t.id));
+    if (tasks.length > 0) {
+      const present = new Set(tasks.map((t) => t.id));
+      const missing = spec.filter((id) => !present.has(id));
+      if (missing.length) warnings.push(`combine_verify_tasks: task id(s) not present in verify_tasks: ${missing.join(', ')}`);
+    }
+  }
+
+  if (matched.length < 2) return { tasks, combined: [], warnings };
+  if (unmatched.some((t) => t.id === resolvedId)) {
+    throw new Error(`combine_verify_id '${resolvedId}' collides with uncombined verify_tasks id '${resolvedId}'`);
+  }
+
+  const matchedIds = new Set(matched.map((t) => t.id));
+  const combinedEntry = { id: resolvedId, cmd: '', tasks_json: JSON.stringify(matched) };
+  const result = [];
+  let inserted = false;
+  for (const t of tasks) {
+    if (matchedIds.has(t.id)) {
+      if (!inserted) {
+        result.push(combinedEntry);
+        inserted = true;
+      }
+    } else {
+      result.push(t);
+    }
+  }
+  return { tasks: result, combined: matched.map((t) => t.id), warnings };
+}
+
 /** Everything the CI workflow needs from its inputs, validated. Throws on any invalid configuration. */
-export function planCi({ event, ref, isFork = false, verifyTasks = '', testTasks = '', e2eCmd = '', runner = 'linux', devOnPr = false }) {
-  const verify = parseTasks(verifyTasks, 'verify_tasks');
+export function planCi({
+  event, ref, isFork = false, verifyTasks = '', testTasks = '', e2eCmd = '', runner = 'linux', devOnPr = false,
+  combineVerifyTasks: combineSpec = '', combineVerifyId = DEFAULT_COMBINE_VERIFY_ID,
+}) {
+  const parsedVerify = parseTasks(verifyTasks, 'verify_tasks');
+  const { tasks: verify, combined: combined_verify, warnings } = combineVerifyTasks(parsedVerify, {
+    combine: combineSpec, combineId: combineVerifyId,
+  });
   const test = parseTasks(testTasks, 'test_tasks');
   const route = routeEvent({ event, ref });
   const pick = (stageClass) => runnerFor({ event, isFork, runner, stageClass });
   const e2e = Boolean(String(e2eCmd).trim());
   return {
     stages: route.stages, reason: route.reason, runner: pick('standard'), e2e_runner: pick('heavy'), target_env: ciTargetEnv({ event, ref, isFork, devOnPr }),
-    verify, test, e2e,
+    verify, test, e2e, combined_verify, warnings,
     run_verify: route.stages.includes('verify') && verify.length > 0,
     run_test: route.stages.includes('test') && test.length > 0,
     run_e2e: route.stages.includes('test') && e2e,
@@ -126,13 +207,20 @@ export function planOutputs(env) {
   const p = planCi({
     event: env.EVENT, ref: env.REF, isFork: flag('IS_FORK'), verifyTasks: env.VERIFY_TASKS, testTasks: env.TEST_TASKS, e2eCmd: env.E2E_CMD,
     runner: env.RUNNER || DEFAULT_FLEET, devOnPr: flag('DEV_ON_PR'),
+    combineVerifyTasks: env.COMBINE_VERIFY_TASKS ?? '', combineVerifyId: env.COMBINE_VERIFY_ID ?? DEFAULT_COMBINE_VERIFY_ID,
   });
   const outputs = {
     stages: p.stages.join(','), runner: p.runner, e2e_runner: p.e2e_runner, target_env: p.target_env,
     run_verify: p.run_verify, run_test: p.run_test, run_e2e: p.run_e2e,
     verify_tasks: JSON.stringify(p.verify), test_tasks: JSON.stringify(p.test),
   };
-  return { outputs, summary: `CI plan: ${p.reason}; verify=${p.verify.length} test=${p.test.length} e2e=${p.e2e}; runners standard=${p.runner} heavy=${p.e2e_runner}` };
+  const combinedNote = p.combined_verify.length
+    ? `; combined=[${p.combined_verify.join(',')}]->${p.verify.find((t) => t.tasks_json)?.id ?? ''}`
+    : '';
+  return {
+    outputs, warnings: p.warnings,
+    summary: `CI plan: ${p.reason}; verify=${p.verify.length} test=${p.test.length} e2e=${p.e2e}${combinedNote}; runners standard=${p.runner} heavy=${p.e2e_runner}`,
+  };
 }
 
 // ---- CLI -------------------------------------------------------------------------------------------------------------------
@@ -143,7 +231,8 @@ async function main() {
   const flag = (k) => env[k] === 'true';
   try {
     if (cmd === 'plan') {
-      const { outputs, summary } = planOutputs(env);
+      const { outputs, summary, warnings } = planOutputs(env);
+      for (const w of warnings) console.error(`::warning::${w}`);
       for (const [k, v] of Object.entries(outputs)) console.log(`${k}=${v}`);
       console.error(summary);
     } else if (cmd === 'gate') {

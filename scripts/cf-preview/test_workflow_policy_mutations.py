@@ -275,6 +275,16 @@ class Mutations(unittest.TestCase):
             ("routing evaluated before the fork guard", DELIVERY, runs_on("deploy", "${{ inputs.runner == 'linux' && 'ci-standard' || inputs.runner }}"), "for a FORK pull request"),
         ])
 
+    def test_fail_verify_combine_contracts(self):
+        self.check_cases([
+            ("v2 non-empty default breaks opt-in", V2, lambda d: call(d)["inputs"]["combine_verify_tasks"].update(default="lint,typecheck"), "empty default"),
+            ("v2 drops combine_verify_tasks forwarding", V2, lambda d: d["jobs"]["ci"]["with"].pop("combine_verify_tasks"), "must forward inputs.combine_verify_tasks"),
+            ("v2 drops combine_verify_id forwarding", V2, lambda d: d["jobs"]["ci"]["with"].pop("combine_verify_id"), "must forward inputs.combine_verify_id"),
+            ("ci plan drops COMBINE_VERIFY_TASKS env", CI, lambda d: d["jobs"]["plan"]["steps"][-1]["env"].pop("COMBINE_VERIFY_TASKS"), "combine_verify_tasks did not combine"),
+            ("ci plan drops COMBINE_VERIFY_ID env", CI, lambda d: d["jobs"]["plan"]["steps"][-1]["env"].pop("COMBINE_VERIFY_ID"), "combine_verify_id did not reach"),
+            ("ci verify drops tasks_json forwarding", CI, lambda d: d["jobs"]["verify"]["steps"][step(d["jobs"]["verify"], uses="cf-ci-check")]["with"].pop("tasks_json"), "must forward matrix.task.tasks_json"),
+        ])
+
     def test_fail_build_image_contracts(self):
         def job(d):
             return d["jobs"]["build"]
