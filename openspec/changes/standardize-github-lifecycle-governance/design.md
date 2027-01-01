@@ -2,9 +2,9 @@
 
 ## Authority and invariants
 
-**Applicability.** These rules bind a repository only after the owner records its enrollment in a pilot or rollout batch (see [rollout-plan.md](./rollout-plan.md)). A *managed Issue* is an open Issue and a *governed PR* is an open PR in an enrolled repository. Elsewhere only read-only inventory and separately owner-approved read-only notification or diagnosis are allowed. Creating a label definition does not enroll a repository. `status-page` and `Kavita` are excluded (owner decision D7, 2027-01-01).
+**Applicability.** These rules bind a repository only after the owner records its enrollment in a pilot or rollout batch (see [rollout-plan.md](./rollout-plan.md)). A *managed Issue* is an open Issue and a *governed PR* is an open PR in an enrolled repository, except outside contributions that have not been accepted. Elsewhere only read-only inventory and separately owner-approved read-only notification or diagnosis are allowed. Creating a label definition does not enroll a repository. `status-page` and `Kavita` are excluded (owner decision D7, 2027-01-01).
 
-In an enrolled public repository, Issues and PRs from outside contributors are exempt until Owner or PM accepts them for work; they become managed or governed on acceptance (D6, 2027-01-01). Exempt items are never dispatched, and an outside PR cannot merge before acceptance.
+In an enrolled public repository, Issues and PRs from outside contributors are exempt until Owner or PM accepts them for work; they become managed or governed on acceptance (D6, 2027-01-01). Before acceptance, nothing is written to an exempt item: no label, Issue Type, work kind, Development relation or Project change, including during backfill and migration. Exempt items are never dispatched, and an outside PR cannot merge before acceptance.
 
 An issue is the work item; every governed PR SHALL have a formal native GitHub Development relation to its scoped Issue. Text references are supplemental, not an alternative. A broader work item may track several independently mergeable child Issues. On every managed open Issue exactly one status label is desired. During migration an unlabeled or conflicting issue is unclassified: report, do not dispatch. Native Issue closed state/reason is terminal; closed issues need no status label. A reopened issue starts in backlog unless an authorized reconciliation proves a later stage. A Project entry is optional and never an authorization source. No status labels on PRs.
 
@@ -119,10 +119,15 @@ No separate GitHub App or account is required for reviewers. GitHub does not let
 
 - reviewer vendor, model and session reference, and the same for the author;
 - the exact head SHA reviewed;
+- the base branch, the base SHA at review time and the gate/approval revision;
 - the conclusion: pass, or changes requested;
 - the evidence: what was checked, findings, and check results.
 
-A record that lacks a field, covers another SHA or comes from an authoring vendor does not count. A new commit makes the record stale. **This is a process control that GitHub does not enforce:** on a shared account the reviewer's identity is self-declared, so compare it with the Orchestrator's execution record where one exists. Never claim a review that did not take place. The separate least-privilege identity for the Orchestrator (`infra-config` #520) is a different decision and still applies.
+A record that lacks a field, covers another head SHA, base branch or gate revision, or comes from an authoring vendor does not count. A new commit makes the record stale. **This is a process control that GitHub does not enforce:** on a shared account the reviewer's identity is self-declared, so compare it with the Orchestrator's execution record where one exists. Never claim a review that did not take place. The separate least-privilege identity for the Orchestrator (`infra-config` #520) is a different decision and still applies.
+
+**Gate/approval revision.** A number kept in the GitHub-visible review assignment, starting at 1. It goes up when the PR moves to another base branch, returns to draft or is reclassified; when its approved scope or required checks change; or when an approval or review is dismissed or withdrawn. Moving to another base and back also raises it, so the old record stays invalid. Orchestrator records it with the assignment; PM does so while handoffs are manual.
+
+**When the base moves.** New commits on the same base branch do not invalidate a review by themselves. The record stays valid while the head SHA and gate revision are unchanged and the recorded base SHA is still in the history of that branch. If the base history was rewritten so that it is not, a new review is required. The merge check still confirms mergeability and required checks against the current base; resolving a conflict creates a new head SHA and therefore needs a new review.
 
 No label, prompt, issue text or notification is a credential.
 
@@ -181,13 +186,22 @@ The production check covers environments named `production`, `heaven-production`
 
 The check must show that the deployed commit contains the merge; a successful status alone is not enough. On failure it notifies the owner and never redeploys or rolls back (D13, 2027-01-01).
 
+| Result | When | Effect |
+| --- | --- | --- |
+| Not applicable | The recorded merge effect shows that the repository has no production deployment, or that this change does not start one | Record the reason; no notification; deployment evidence is not required for acceptance |
+| Pending | A deployment is expected and has not finished, or the last one does not yet contain the merge | Not a failure and not acceptance evidence |
+| Passed | A successful production deployment contains the merge, including a later deployment that replaced a cancelled one | Usable as acceptance evidence |
+| Failed | The deployment failed, or the time limit passed while pending (reason: timed out) | Notify the owner once; a later success may change the result to Passed |
+
+Missing deployment data is never read as "not applicable"; without a recorded merge effect the result is Pending. The time limit runs from the merge and is paused while the deployment waits for a required manual approval, which is shown to the owner as pending. **Proposed limit: 60 minutes, not yet approved by the owner.** Most recent main-branch workflow runs finished within about 16 minutes. The existing Orca event fires only when a deployment finishes, so detecting a timeout needs a separate read-only timed check, which does not exist yet.
+
 A notification is not authorization to dispatch, merge or deploy. Ignored events still change GitHub state, so Orchestrator re-reads the current Issue, PR, labels, SHA, reviews and checks before every dispatch and never relies on having been notified of each change. The current CI diagnosis does not start the correction work described below; that needs separate approval.
 
 ### Handling of observed state
 
 "Notifies" means the event itself wakes an Agent. For "No", the row describes what applies when the state is re-read, not an automatic trigger. States that do not notify are noticed as follows (D9–D12, 2027-01-01):
 
-- **New commit, draft change or retarget after review (D9):** the periodic audit finds PRs whose current SHA has no valid review. When it is urgent, PM removes and re-adds `spec` or `implementation`.
+- **New commit, draft change or retarget after review (D9):** the periodic audit finds PRs with no valid review for the current head SHA, base branch and gate revision. When it is urgent, PM removes and re-adds `spec` or `implementation`.
 - **Review result (D10):** the reviewing session reports its result to Orchestrator, and the audit covers reviews by people. During the pilot PM hands off manually.
 - **Missed and ignored events (D11):** the audit planned in #126 only reports during the pilot, and runs at most daily at first. Passing findings to Orchestrator comes later and needs its own approval; the normal gates then apply.
 - **Drafts and exceptions (D12):** add `spec` or `implementation` only when the PR is ready for review. PM handles exception PRs manually.
@@ -206,7 +220,7 @@ A notification is not authorization to dispatch, merge or deploy. Ignored events
 | Verified owner approval of the exact SHA | No | status:spec-approved | status:approved | Manual owner decision only |
 | pull_request.closed (merged) | Production check only | Verify authorized scoped spec closure; reconcile separate delivery Issue if implementation authorized | Verify scoped delivery closure; retain separate verification Issue | PM reconciles manually |
 | pull_request.closed (unmerged) | No | Reconcile to planning or blocked/owner decision | Revoke prior PR approval/merge eligibility; reconcile delivery Issue via unmerged-closure transition; no completion or dispatch from closure alone | PM triage |
-| Production deployment result (success/failure) | Production check only | No spec/coding dispatch | PM verifies environment, SHA and post-merge acceptance on separate Issue; request owner decision for failure | PM evaluates only |
+| Production deployment result (passed / failed / timed out) | Production check only | No spec/coding dispatch | PM verifies environment, SHA and post-merge acceptance on separate Issue; request owner decision for failure | PM evaluates only |
 | issues.labeled blocked | Yes | Pause only | Same | Same |
 | issues.labeled / unlabeled: priority:P0–P3 | No | Project projection only | Same | Same |
 | issues.unlabeled (including blocked) / edited / closed; other labels; Project item update | No | Reconcile only; removing blocked never dispatches; Project edits cannot authorize | Same | Same |
@@ -227,7 +241,7 @@ Inventory definitions and current use (open and closed issues/PRs), existing iss
 
 ### One-time priority migration (D4, 2027-01-01)
 
-It runs once per repository for open Issues, as part of an authorized rollout stage and before projection starts. Nothing has been changed yet.
+It runs once per repository for managed Issues, as part of an authorized rollout stage and before projection starts. Nothing has been changed yet. An outside Issue accepted later is triaged by PM on acceptance, using the same table.
 
 | Issue label | Project Priority | Action |
 | --- | --- | --- |

@@ -78,10 +78,13 @@ Every stage also requires the previous stage's evidence in the rollout Issue and
 ### Stage 2 — Pilot metadata, manual operation (A, then B)
 - **Entry:** the missing `status:*` and `priority:*` labels are authorized and created; reviewed dry-run diff; metadata snapshot of labels, Issue labels/Types and Project values, with a tested restore; pilot Project ready; PM skill change limited to enrolled repositories; a complete review record from a different AI vendor has been produced and checked (D1); label definitions are in Terraform with a plan that deletes nothing (D2).
 - **Acceptance, per pilot repository:**
-  - 100% of open Issues have exactly one status, at most one priority and a recorded work kind.
+  - 100% of managed Issues (accepted outside Issues included, unaccepted ones excluded) have exactly one status, at most one priority and a recorded work kind.
   - The priority migration is complete, every added label is recorded and no Project value was cleared (D4).
+  - Nothing was written to an unaccepted outside Issue or PR: a comparison with the snapshot shows no change to labels, Type, relation or Project values. If the pilot has none, verify this in the first Batch 2 repository that does, before its backfill is accepted.
   - At least one specification, one delivery, one exception and one verification Issue complete their lifecycle manually.
-  - 100% of pilot PRs report the relation in both directions; a text-only PR is shown to be held.
+  - 100% of governed pilot PRs report the relation in both directions; a text-only PR is shown to be held.
+  - Retargeting a reviewed PR without a new commit invalidates its review, also after returning to the original base; a normal advance of the same base does not.
+  - The production check reports "not applicable" with a recorded reason, because the pilots have no production deployment.
   - A push after approval, a blocked Issue and an unmerged closure each give the specified result.
   - Every merge has an owner decision and an independent review record for the merged SHA.
   - No unexpected Issue closure, deployment or change outside the repository.
@@ -98,8 +101,8 @@ Every stage also requires the previous stage's evidence in the rollout Issue and
 - **Rollback:** kill switch, reconcile running sessions, continue manually as in Stage 2. Never re-run completed actions.
 
 ### Stage 5 — Batches 1 to 5
-- **Entry, per batch:** owner names the repositories; per-repository diff, snapshot, merge effect and responsible owner are recorded; no open incident from the previous batch. Dispatch is opted into separately.
-- **Acceptance, per batch:** Stage 2 metadata criteria hold; ambiguous Issues are listed and not dispatched; required CI checks behave as before; 7 days without unexpected closure or deployment.
+- **Entry, per batch:** owner names the repositories; per-repository diff, snapshot, merge effect (whether and when a merge deploys to production) and responsible owner are recorded; no open incident from the previous batch. Dispatch is opted into separately.
+- **Acceptance, per batch:** Stage 2 metadata criteria hold; ambiguous Issues are listed and not dispatched; required CI checks behave as before; in a batch with production deployments, one real merge is checked to a passed result, and pending, failed, timed-out and approval-waiting cases are verified from recorded or simulated data without causing a production failure; 7 days without unexpected closure or deployment.
 - **Rollback:** per repository as in Stage 2. Shared forms/template are reverted by PR, which affects every repository using the defaults.
 
 ### Stage 6 — Retirement and close-out
@@ -119,6 +122,7 @@ The 14-day, 7-day and one-per-type figures are proposals the owner can change wh
 | Board workflow or field changes, pilot Project creation | Per board; affects every repository on it |
 | One-time priority migration | Named repositories and reviewed dry-run |
 | Starting the audit (#126), and later letting it pass findings to Orchestrator | Two separate approvals |
+| Timed check for deployments that never finish | Approval of the time limit (60 minutes proposed) and of the check itself, before Batch 3 |
 | Terraform apply in `infra-config` | Separate approval of the reviewed plan |
 | Webhook, GitHub App, credentials and Windmill deployment | Explicit production/security approval |
 | Every merge | Recorded decision naming the PR and exact SHA; PM may execute it only for low-risk work |
@@ -137,11 +141,11 @@ The 14-day, 7-day and one-per-type figures are proposals the owner can change wh
 | D6 | Outside contributors' Issues and PRs in public repositories | Exempt until accepted for work; the rules apply on acceptance |
 | D7 | `status-page` and `Kavita` | Excluded from enrollment |
 | D8 | Merging specs about authentication, permissions or production authority | Owner only, even when the PR is docs-only; PM does not execute these merges |
-| D9 | New commit, draft change or retarget after review | The periodic audit finds PRs whose current SHA has no valid review. When urgent, PM removes and re-adds the label |
+| D9 | New commit, draft change or retarget after review | The periodic audit finds PRs with no valid review for the current head SHA, base branch and gate revision. When urgent, PM removes and re-adds the label |
 | D10 | Review results do not notify | The reviewing session reports to Orchestrator, and the audit covers reviews by people. PM hands off manually during the pilot |
 | D11 | What the audit (#126) may do | Report only during the pilot, at most daily at first. Passing findings to Orchestrator needs a later, separate approval |
 | D12 | Draft and exception PRs | Add `spec` or `implementation` only when the PR is ready. PM handles exceptions manually |
 | D13 | Production check | Confirm that the deployed commit contains the merge. On failure notify the owner; no automatic redeploy or rollback |
 | D14 | Production environment names | Maintain a list of names. Standardize only when a repository changes its deployment anyway |
 
-No owner decision is open for the specification itself. These decisions set policy; carrying them out still needs the authorizations in section 5.
+No owner decision blocks the specification. The time limit for the production check is a proposal (60 minutes) to approve before Batch 3. These decisions set policy; carrying them out still needs the authorizations in section 5.

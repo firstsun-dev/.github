@@ -38,7 +38,7 @@ The shared PR template SHALL prompt for concise description, change type, engine
 
 ### Requirement: Governance applies only to enrolled repositories
 
-A repository SHALL be enrolled only by a recorded owner decision for its pilot or rollout batch. In this specification a managed Issue is an open Issue, and a governed PR is an open PR, in an enrolled repository. Archived repositories SHALL NOT be enrolled. Before enrollment these rules SHALL NOT block, relabel or dispatch work in that repository.
+A repository SHALL be enrolled only by a recorded owner decision for its pilot or rollout batch. In this specification a managed Issue is an open Issue, and a governed PR is an open PR, in an enrolled repository, except unaccepted outside contributions. Archived repositories SHALL NOT be enrolled. Before enrollment these rules SHALL NOT block, relabel or dispatch work in that repository.
 
 #### Scenario: A repository has not been enrolled
 - **WHEN** an Issue or PR event comes from a repository without a recorded enrollment decision
@@ -54,6 +54,11 @@ In an enrolled public repository, an Issue or PR from an outside contributor SHA
 - **WHEN** the PR has not been accepted for work
 - **THEN** missing labels or a missing Development relation SHALL NOT be reported as a violation
 - **AND** after acceptance all governed PR requirements SHALL apply before merge
+
+#### Scenario: Backfill meets an unaccepted outside contribution
+- **WHEN** backfill, priority migration or projection runs in the repository
+- **THEN** it SHALL write nothing to that item: no label, Issue Type, work kind, Development relation or Project change
+- **AND** a comparison with the metadata snapshot SHALL show no change made by the rollout
 
 ### Requirement: Managed open Issues use one canonical status label
 
@@ -176,10 +181,10 @@ Issue priority:P0–P3 labels SHALL be the sole canonical priority source (at mo
 
 ### Requirement: Existing priorities are migrated once
 
-Before projection starts in a repository, an authorized one-time migration SHALL settle the priority of its open Issues. An existing Issue label SHALL win. An Issue without a priority label SHALL receive the label matching its Project Priority. The migration SHALL NOT clear a Project value and SHALL NOT become a continuing Project-to-Issue sync.
+Before projection starts in a repository, an authorized one-time migration SHALL settle the priority of its managed Issues. An existing Issue label SHALL win. An Issue without a priority label SHALL receive the label matching its Project Priority. The migration SHALL NOT clear a Project value and SHALL NOT become a continuing Project-to-Issue sync.
 
 #### Scenario: Only the Project has a priority
-- **WHEN** an open Issue has no priority label and its boards give one value that has a matching label
+- **WHEN** a managed Issue has no priority label and its boards give one value that has a matching label
 - **THEN** that label SHALL be added once and recorded
 - **AND** the label SHALL be the only source afterwards
 
@@ -219,11 +224,21 @@ Every governed PR SHALL have an independent review by an AI from a different ven
 
 #### Scenario: A review is recorded
 - **WHEN** an independent AI finishes its review
-- **THEN** the record SHALL state the reviewer vendor, model and session, the same for the author, the exact head SHA, the conclusion and the evidence
+- **THEN** the record SHALL state the reviewer vendor, model and session, the same for the author, the exact head SHA, the base branch and base SHA, the gate/approval revision, the conclusion and the evidence
 
 #### Scenario: A review record is not valid
-- **WHEN** a field is missing, the SHA is not the current head, or the reviewer comes from an authoring vendor, even with another model, tool or session
+- **WHEN** a field is missing, the head SHA, base branch or gate/approval revision is not current, or the reviewer comes from an authoring vendor, even with another model, tool or session
 - **THEN** the review gate SHALL remain unmet
+
+#### Scenario: The PR moves to another base branch
+- **WHEN** a reviewed PR is retargeted while its head SHA stays the same
+- **THEN** the gate/approval revision SHALL increase and the earlier review record and merge decision SHALL be invalid
+- **AND** returning to the original base SHALL NOT make them valid again
+
+#### Scenario: The same base branch moves forward
+- **WHEN** new commits land on the base branch while the head SHA and gate/approval revision stay the same
+- **THEN** the review record SHALL remain valid as long as the recorded base SHA is in the history of that branch
+- **AND** mergeability and required checks SHALL be confirmed against the current base before merge
 
 #### Scenario: No other vendor is available
 - **WHEN** quota, availability or failover leaves no reviewer from a different vendor
@@ -301,7 +316,7 @@ The event ingress SHALL authenticate events by verifying a webhook signature or 
 
 ### Requirement: Agent notification uses an allowlist
 
-Adding a label SHALL notify an Agent only for status:planning, status:ready or blocked on an Issue, and spec or implementation on a PR. CI SHALL notify only when a run fails. A merged PR SHALL lead to a check of its production deployment. Every other label or event SHALL NOT notify. A notification SHALL NOT be treated as authorization.
+Adding a label SHALL notify an Agent only for status:planning, status:ready or blocked on an Issue, and spec or implementation on a PR. CI SHALL notify only when a run fails. A merged PR SHALL lead to a check of its production deployment where one applies. Every other label or event SHALL NOT notify. A notification SHALL NOT be treated as authorization.
 
 #### Scenario: A label outside the allowlist is added
 - **WHEN** another status:* label, a priority:* label or any other label, including a new owner identification label, is added
@@ -324,6 +339,21 @@ Adding a label SHALL notify an Agent only for status:planning, status:ready or b
 - **AND** a failure SHALL notify the owner without automatic redeployment or rollback
 - **AND** preview and dev environments SHALL be ignored
 
+#### Scenario: A merge has no production deployment
+- **WHEN** the recorded merge effect shows that the repository or change starts no production deployment
+- **THEN** the result SHALL be not applicable, with the reason recorded and no notification
+- **AND** missing deployment data without a recorded merge effect SHALL be pending, not not-applicable
+
+#### Scenario: A production deployment has not finished
+- **WHEN** an expected deployment is unfinished or does not yet contain the merge, and the owner-approved time limit has not passed
+- **THEN** the result SHALL be pending, which SHALL NOT be a failure or acceptance evidence
+- **AND** the time limit SHALL be paused while a required manual approval is outstanding
+
+#### Scenario: A production deployment exceeds the time limit
+- **WHEN** the result is still pending when the time limit passes
+- **THEN** the result SHALL be failed with the reason timed out, and the owner SHALL be notified once
+- **AND** a later successful deployment that contains the merge MAY change the result to passed
+
 #### Scenario: An ignored event changed relevant state
 - **WHEN** a dispatch is considered after events that did not notify
 - **THEN** Orchestrator SHALL re-read current Issue, PR, label, SHA, review and check state before dispatch
@@ -331,7 +361,7 @@ Adding a label SHALL notify an Agent only for status:planning, status:ready or b
 
 ### Requirement: A periodic audit covers events that do not notify
 
-A periodic read-only audit SHALL detect missed events and state changes that do not notify, including a PR whose current SHA has no valid review. During the pilot it SHALL only report and SHALL run at most daily. Passing findings to Orchestrator SHALL require separate owner approval and SHALL use the normal gates.
+A periodic read-only audit SHALL detect missed events and state changes that do not notify, including a PR with no valid review for its current head SHA, base branch and gate/approval revision. During the pilot it SHALL only report and SHALL run at most daily. Passing findings to Orchestrator SHALL require separate owner approval and SHALL use the normal gates.
 
 #### Scenario: A commit is pushed after review
 - **WHEN** a labeled PR receives a new commit after its review
